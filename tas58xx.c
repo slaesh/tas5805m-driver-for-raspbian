@@ -1286,14 +1286,14 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct snd_soc_component *component = dai->component;
 	struct tas58xx_priv *priv;
 
-	dev_dbg(component->dev, "%s: cmd=%d\n", 
+	dev_info(component->dev, "%s: cmd=%d\n", 
 		__func__, cmd);
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-		dev_dbg(component->dev, "%s: clock start - scheduling work for all devices\n", __func__);
+		dev_info(component->dev, "%s: clock start - scheduling work for all devices\n", __func__);
 		
 		/* Signal all TAS58XX devices to start initialization.
 		 * This ensures both primary and secondary codecs get initialized
@@ -1303,7 +1303,7 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 		list_for_each_entry(priv, &tas58xx_device_list, list) {
 			mutex_lock(&priv->lock);
 			if (!priv->is_powered && !work_pending(&priv->work)) {
-				dev_dbg(&priv->i2c->dev, "%s: scheduling work for device at 0x%02x\n",
+				dev_info(&priv->i2c->dev, "%s: scheduling work for device at 0x%02x\n",
 					__func__, priv->i2c->addr);
 				schedule_work(&priv->work);
 			}
