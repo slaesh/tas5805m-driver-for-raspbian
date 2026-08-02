@@ -1579,7 +1579,8 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 			dev_info(dev, "%s: Analog gain: -%u.%u dB (from device tree)\n",
 				 __func__, again / 2, (again & 1) ? 5 : 0);
 		} else {
-			dev_dbg(dev, "%s: Analog gain: 0 dB (default, max)\n", __func__);
+			dev_dbg(dev, "%s: Analog gain: -%u.%u dB (default)\n",
+				__func__, tas58xx->gain / 2, (tas58xx->gain & 1) ? 5 : 0);
 		}
 	}
 
@@ -1615,7 +1616,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 			break;
 		}
 	} else {
-		dev_dbg(dev, "%s: EQ mode: 15-band parametric EQ (default)\n", __func__);
+		dev_dbg(dev, "%s: EQ mode: OFF (default)\n", __func__);
 	}
 
 	/* Read modulation mode from device tree (default: Hybrid mode)
@@ -1632,7 +1633,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		}
 		dev_info(dev, "%s: Modulation mode: %s\n", __func__, modulation_mode_text[tas58xx->modulation_mode]);
 	} else {
-		dev_dbg(dev, "%s: Modulation mode: Hybrid (default)\n", __func__);
+		dev_dbg(dev, "%s: Modulation mode: BD modulation (default)\n", __func__);
 	}
 
 	/* Read switching frequency from device tree (default: 768kHz)
@@ -1650,7 +1651,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		}
 		dev_info(dev, "%s: Switching frequency: %s\n", __func__, switch_freq_text[tas58xx->switch_freq]);
 	} else {
-		dev_dbg(dev, "%s: Switching frequency: 768K (default)\n", __func__);
+		dev_dbg(dev, "%s: Switching frequency: 384kHz (default)\n", __func__);
 	}
 
 	/* Read mixer mode from device tree (optional)
