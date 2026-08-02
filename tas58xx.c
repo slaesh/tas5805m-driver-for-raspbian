@@ -21,6 +21,7 @@
 #include <linux/firmware.h>
 #include <linux/slab.h>
 #include <linux/of.h>
+#include <linux/property.h>
 #include <linux/init.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
@@ -67,7 +68,22 @@ static const char * const switch_freq_text[] = {
 enum tas58xx_variant {
 	TAS5805M = 0,
 	TAS5825M = 1,
+	TAS5830M = 2,
 };
+
+/* Device-tree match data: maps a compatible string to a chip variant */
+static const enum tas58xx_variant tas5805m_variant = TAS5805M;
+static const enum tas58xx_variant tas5830m_variant = TAS5830M;
+
+static const char *tas58xx_variant_name(enum tas58xx_variant variant)
+{
+	switch (variant) {
+	case TAS5805M: return "TAS5805M";
+	case TAS5825M: return "TAS5825M";
+	case TAS5830M: return "TAS5830M";
+	default:       return "unknown";
+	}
+}
 
 /* EQ mode types (configured via device tree) */
 enum tas58xx_eq_mode_type {
@@ -293,6 +309,26 @@ static void tas58xx_map_db_to_9_23(int db_value, uint8_t buffer[4]) {
     buffer[3] = value & 0xFF;
 }
 
+/* Compose DEVICE_CTRL_1 (modulation bits 1:0, bridge/PBTL bit 2,
+ * switching frequency bits 6:4). The FSW_SEL encoding differs on the
+ * TAS5830M, so remap the switch_freq index (order: 768k, 384k, 480k,
+ * 576k) to the correct 5830M field value.
+ */
+static unsigned int tas58xx_dctrl1_value(struct tas58xx_priv *tas58xx)
+{
+	unsigned int fsw = tas58xx->switch_freq & 0x7;
+
+	if (tas58xx->variant == TAS5830M) {
+		static const u8 fsw_5830m[4] = { 0x4, 0x0, 0x2, 0x3 };
+
+		fsw = fsw_5830m[tas58xx->switch_freq & 0x3];
+	}
+
+	return (tas58xx->modulation_mode & 0x3) |
+	       ((tas58xx->bridge_mode & 0x1) << 2) |
+	       ((fsw & 0x7) << 4);
+}
+
 static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 {
 	unsigned int chan, global1, global2, ot_warning;
@@ -345,9 +381,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 				tas58xx->bridge_mode,
 				tas58xx->switch_freq,
 				tas58xx->eq_mode);
-	unsigned int dctrl1_value = (tas58xx->modulation_mode & 0x3) |
-							   ((tas58xx->bridge_mode & 0x1) << 2) |
-							   ((tas58xx->switch_freq & 0x7) << 4);
+	unsigned int dctrl1_value = tas58xx_dctrl1_value(tas58xx);
 	dev_dbg(&tas58xx->i2c->dev, "%s: writing device ctrl 1 reg 0x%02x\n",
 				__func__, dctrl1_value);
 	regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_1, dctrl1_value);
@@ -443,9 +477,11 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 	}
 
 	/* Write EQ band registers or apply crossover
-	 * Apply EQ coefficients for each band based on stored dB values
+	 * Apply EQ coefficients for each band based on stored dB values.
+	 * The TAS5830M biquad memory lives in a different book and is not
+	 * mapped here, so skip all DSP-coefficient writes for that variant.
 	 */
-	if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_15BAND) { 
+	if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_15BAND) { 
 		int current_page = -1;
 		
 		dev_dbg(&tas58xx->i2c->dev, "%s: applying 15-band EQ\n", __func__);
@@ -466,7 +502,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 				regmap_write(rm, reg_value->offset, reg_value->value);
 			}
 		}
-	} else if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_LF_CROSSOVER) {
+	} else if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_LF_CROSSOVER) {
 		/* Apply LF crossover filter coefficients */
 		unsigned int freq_index = tas58xx->crossover_freq;
 		
@@ -493,7 +529,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 			
 			regmap_write(rm, reg_value->offset, reg_value->value);
 		}
-	} else if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_HF_CROSSOVER) {
+	} else if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_HF_CROSSOVER) {
 		/* Apply HF crossover filter coefficients */
 		unsigned int freq_index = tas58xx->crossover_freq;
 		
@@ -1309,7 +1345,27 @@ static void do_work(struct work_struct *work)
 	if (!tas58xx->dsp_initialized) {
 		dev_dbg(&tas58xx->i2c->dev, "%s: sending preboot config\n", __func__);
 		send_cfg(rm, dsp_cfg_preboot, ARRAY_SIZE(dsp_cfg_preboot));
-		
+
+		/* Now that the device is powered, read DIE_ID to positively
+		 * identify a TAS5830M (0x98). This overrides any variant guessed
+		 * from the I2C address or device-tree compatible, and must run
+		 * before the TAS5825M-specific GPIO config below.
+		 */
+		{
+			unsigned int die_id;
+
+			SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+			if (!regmap_read(rm, TAS58XX_REG_DIE_ID, &die_id)) {
+				dev_dbg(&tas58xx->i2c->dev, "%s: DIE_ID=0x%02x\n", __func__, die_id);
+				if (die_id == TAS5830M_DIE_ID && tas58xx->variant != TAS5830M) {
+					dev_info(&tas58xx->i2c->dev,
+						 "%s: DIE_ID 0x%02x -> switching variant to TAS5830M\n",
+						 __func__, die_id);
+					tas58xx->variant = TAS5830M;
+				}
+			}
+		}
+
 		if (tas58xx->variant == TAS5825M) {
 			/* Additional GPIO config for TAS5825M */
 			dev_dbg(&tas58xx->i2c->dev, "%s: sending GPIO config\n", __func__);
@@ -1325,9 +1381,7 @@ static void do_work(struct work_struct *work)
 		
 		/* Apply bridge mode setting from device tree after DSP boot */
 		SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
-		unsigned int dctrl1_init = (tas58xx->modulation_mode & 0x3) |
-								  ((tas58xx->bridge_mode & 0x1) << 2) |
-								  ((tas58xx->switch_freq & 0x7) << 4);
+		unsigned int dctrl1_init = tas58xx_dctrl1_value(tas58xx);
 		regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_1, dctrl1_init);
 		dev_info(&tas58xx->i2c->dev, "%s: Device configuration: modulation=%u, bridge_mode=%u (%s), switch_freq=%u\n",
 				 __func__, tas58xx->modulation_mode, tas58xx->bridge_mode,
@@ -1472,16 +1526,28 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 
 	tas58xx->i2c = i2c;
 	
-	/* Detect chip variant based on I2C address */
-	if (i2c->addr >= 0x2c && i2c->addr <= 0x2f) {
-		tas58xx->variant = TAS5805M;
-		dev_info(dev, "Detected TAS5805M at I2C address 0x%02x\n", i2c->addr);
-	} else if (i2c->addr >= 0x4c && i2c->addr <= 0x4f) {
-		tas58xx->variant = TAS5825M;
-		dev_info(dev, "Detected TAS5825M at I2C address 0x%02x\n", i2c->addr);
-	} else {
-		dev_warn(dev, "Unknown I2C address 0x%02x, assuming TAS5825M\n", i2c->addr);
-		tas58xx->variant = TAS5825M;
+	/* Determine chip variant. Prefer the device-tree compatible (match
+	 * data); otherwise guess from the I2C address. The variant may be
+	 * refined from the DIE_ID register once the device is powered up
+	 * (see do_work()).
+	 */
+	{
+		const enum tas58xx_variant *match = device_get_match_data(dev);
+
+		if (match) {
+			tas58xx->variant = *match;
+			dev_info(dev, "Chip variant from device tree: %s\n",
+				 tas58xx_variant_name(tas58xx->variant));
+		} else if (i2c->addr >= 0x2c && i2c->addr <= 0x2f) {
+			tas58xx->variant = TAS5805M;
+			dev_info(dev, "Detected TAS5805M at I2C address 0x%02x\n", i2c->addr);
+		} else if (i2c->addr >= 0x4c && i2c->addr <= 0x4f) {
+			tas58xx->variant = TAS5825M;
+			dev_info(dev, "Detected TAS5825M at I2C address 0x%02x\n", i2c->addr);
+		} else {
+			dev_warn(dev, "Unknown I2C address 0x%02x, assuming TAS5825M\n", i2c->addr);
+			tas58xx->variant = TAS5825M;
+		}
 	}
 	
 	tas58xx->pvdd = devm_regulator_get(dev, "pvdd");
@@ -1916,8 +1982,8 @@ MODULE_DEVICE_TABLE(i2c, tas58xx_i2c_id);
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id tas58xx_of_match[] = {
-	{ .compatible = "ti,tas5805m", },
-	{ .compatible = "ti,tas5830", },
+	{ .compatible = "ti,tas5805m", .data = &tas5805m_variant },
+	{ .compatible = "ti,tas5830",  .data = &tas5830m_variant },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tas58xx_of_match);

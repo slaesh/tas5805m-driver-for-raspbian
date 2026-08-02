@@ -32,6 +32,7 @@
 #define TAS58XX_REG_ANALOG_GAIN     0x54
 #define TAS58XX_REG_ADR_PIN_CTRL    0x60
 #define TAS58XX_REG_ADR_PIN_CONFIG  0x61
+#define TAS58XX_REG_DIE_ID          0x67
 #define TAS58XX_REG_CHAN_FAULT      0x70
 #define TAS58XX_REG_GLOBAL_FAULT1   0x71
 #define TAS58XX_REG_GLOBAL_FAULT2   0x72
@@ -43,6 +44,9 @@
 
 /* TAS5805M specific register */
 #define TAS5805M_REG_DSP_MISC       0x66
+
+/* DIE_ID value reported by the TAS5830M (register 0x67) */
+#define TAS5830M_DIE_ID             0x98
 
 /* GPIO config on TAS5825M */
 #define TAS5825M_REG_GPIO_CTL       0x60
