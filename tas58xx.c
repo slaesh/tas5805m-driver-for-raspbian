@@ -1276,6 +1276,20 @@ static void send_cfg(struct regmap *rm,
 		regmap_write(rm, s[i], s[i + 1]);
 }
 
+/* Human-readable name for an ALSA PCM trigger command (for logging) */
+static const char *tas58xx_pcm_cmd_name(int cmd)
+{
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:         return "START";
+	case SNDRV_PCM_TRIGGER_RESUME:        return "RESUME";
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE: return "PAUSE_RELEASE";
+	case SNDRV_PCM_TRIGGER_STOP:          return "STOP";
+	case SNDRV_PCM_TRIGGER_SUSPEND:       return "SUSPEND";
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:    return "PAUSE_PUSH";
+	default:                              return "UNKNOWN";
+	}
+}
+
 /* The TAS58XX DSP can't be configured until the I2S clock has been
  * present and stable for 5ms, or else it won't boot and we get no
  * sound.
@@ -1286,8 +1300,8 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 	struct snd_soc_component *component = dai->component;
 	struct tas58xx_priv *priv;
 
-	dev_info(component->dev, "%s: cmd=%d\n", 
-		__func__, cmd);
+	dev_info(component->dev, "%s: cmd=%d (%s)\n",
+		__func__, cmd, tas58xx_pcm_cmd_name(cmd));
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
@@ -1413,12 +1427,12 @@ static int tas58xx_dac_event(struct snd_soc_dapm_widget *w,
 		__func__, event);
 
 	if (event & SND_SOC_DAPM_POST_PMU) {
-		dev_dbg(component->dev, "%s: DSP power-up\n", __func__);
+		dev_info(component->dev, "%s: DSP power-up\n", __func__);
 		/* Initialization now triggered by TRIGGER_START event */
 	}
 
 	if (event & SND_SOC_DAPM_PRE_PMD) {
-		dev_dbg(component->dev, "%s: DSP shutdown\n", __func__);
+		dev_info(component->dev, "%s: DSP shutdown (deep sleep)\n", __func__);
 		cancel_work_sync(&tas58xx->work);
 
 		mutex_lock(&tas58xx->lock);
@@ -1456,7 +1470,7 @@ static int tas58xx_mute(struct snd_soc_dai *dai, int mute, int direction)
 		
 	mutex_lock(&tas58xx->lock);
 
-	dev_dbg(component->dev, "%s: mute=%d, direction=%d, is_powered=%d\n", 
+	dev_info(component->dev, "%s: mute=%d, direction=%d, is_powered=%d\n", 
 		__func__, mute, direction, tas58xx->is_powered);
 
 	tas58xx->is_muted = mute;
