@@ -179,6 +179,7 @@ struct tas58xx_priv {
 	bool					is_powered;
 	bool					is_muted;
 	bool					dsp_initialized;
+	bool					stop_requested;  /* Clock stop latched by trigger: worker must HiZ */
 
 	struct work_struct		work;
 	struct mutex			lock;
@@ -1309,15 +1310,18 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		dev_info(component->dev, "%s: clock start - scheduling work for all devices\n", __func__);
 		
-		/* Signal all TAS58XX devices to start initialization.
-		 * This ensures both primary and secondary codecs get initialized
+		/* Signal all TAS58XX devices to start / resume playback.
+		 * This ensures both primary and secondary codecs are handled
 		 * when playback starts, since TRIGGER events only reach primary.
+		 * Always (re)schedule the worker - even when already powered - so a
+		 * resume recovers cleanly from the HiZ state applied on stop.
 		 */
 		mutex_lock(&tas58xx_list_mutex);
 		list_for_each_entry(priv, &tas58xx_device_list, list) {
 			mutex_lock(&priv->lock);
-			if (!priv->is_powered && !work_pending(&priv->work)) {
-				dev_info(&priv->i2c->dev, "%s: scheduling work for device at 0x%02x\n",
+			priv->stop_requested = false;
+			if (!work_pending(&priv->work)) {
+				dev_info(&priv->i2c->dev, "%s: scheduling start for device at 0x%02x\n",
 					__func__, priv->i2c->addr);
 				schedule_work(&priv->work);
 			}
@@ -1329,6 +1333,24 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		dev_info(component->dev, "%s: clock stop - scheduling HiZ for all devices\n", __func__);
+
+		/* The I2S clock is about to disappear. Latch a stop request and
+		 * schedule the worker to put each amp into HiZ so it doesn't
+		 * screech while unclocked. Fan out to all devices, as with start.
+		 */
+		mutex_lock(&tas58xx_list_mutex);
+		list_for_each_entry(priv, &tas58xx_device_list, list) {
+			mutex_lock(&priv->lock);
+			priv->stop_requested = true;
+			if (!work_pending(&priv->work)) {
+				dev_info(&priv->i2c->dev, "%s: scheduling HiZ for device at 0x%02x\n",
+					__func__, priv->i2c->addr);
+				schedule_work(&priv->work);
+			}
+			mutex_unlock(&priv->lock);
+		}
+		mutex_unlock(&tas58xx_list_mutex);
 		break;
 
 	default:
@@ -1344,10 +1366,27 @@ static void do_work(struct work_struct *work)
 	       container_of(work, struct tas58xx_priv, work);
 	struct regmap *rm = tas58xx->regmap;
 
+	mutex_lock(&tas58xx->lock);
+
+	/* A clock-stop was latched by the trigger. Force the amp into HiZ so
+	 * it stays silent while the I2S clock is absent instead of emitting
+	 * garbage (the high-pitched screech). Keep is_powered set: a fast
+	 * resume just re-runs refresh below, and DAPM can still perform the
+	 * full deep-sleep power-down later.
+	 */
+	if (tas58xx->stop_requested) {
+		if (tas58xx->is_powered) {
+			dev_info(&tas58xx->i2c->dev, "%s: clock stop - forcing HiZ\n", __func__);
+			SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+			regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_2, TAS58XX_DCTRL2_MODE_HIZ);
+		}
+		mutex_unlock(&tas58xx->lock);
+		return;
+	}
+
 	dev_dbg(&tas58xx->i2c->dev, "%s: DSP startup\n", 
 		__func__);
 
-	mutex_lock(&tas58xx->lock);
 	/* We mustn't issue any I2C transactions until the I2S
 	 * clock is stable. Furthermore, we must allow a 5ms
 	 * delay after the first set of register writes to
