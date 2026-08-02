@@ -93,6 +93,13 @@
 #define TAS58XX_DCTRL1_FSW480KHZ    GENMASK(5,4)
 #define TAS58XX_DCTRL1_FSW576KHZ    BIT(6)
 
+/* TAS58XX_REG_ANA_CTRL (0x53) Class-D loop bandwidth (BW_CTL), bits 6:5.
+ * The field encoding differs per chip family (the TAS5830M swaps the
+ * 80kHz/100kHz codes vs the TAS5805M), so the index->field mapping lives
+ * in tas58xx_bd_field(); only the field mask is defined here.
+ */
+#define TAS58XX_ANA_CTRL_BD_FREQ_MASK  GENMASK(6, 5)
+
 /* TAS58XX_REG_DEVICE_CTRL_2 register values */
 #define TAS58XX_DCTRL2_MODE_DEEP_SLEEP 0x00
 #define TAS58XX_DCTRL2_MODE_SLEEP      0x01

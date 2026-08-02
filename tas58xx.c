@@ -64,6 +64,14 @@ static const char * const switch_freq_text[] = {
 	"576K"   /* 576kHz */
 };
 
+/* BD / class-D frequency options, matching the ANA_CTRL bits 6:5 index */
+static const char * const bd_freq_text[] = {
+	"80K",   /* 80kHz */
+	"100K",  /* 100kHz */
+	"120K",  /* 120kHz */
+	"175K"   /* 175kHz */
+};
+
 /* Chip variant types */
 enum tas58xx_variant {
 	TAS5805M = 0,
@@ -171,6 +179,7 @@ struct tas58xx_priv {
 	int						eq_band[TAS58XX_EQ_BANDS];  /* EQ band gains in dB */
 	unsigned int			modulation_mode;
 	unsigned int			switch_freq;
+	unsigned int			bd_freq;         /* Class-D BD frequency index (0=80k,1=100k,2=120k,3=175k) */
 	unsigned int			bridge_mode;
 	unsigned int			eq_mode;
 	enum tas58xx_eq_mode_type	eq_mode_type;  /* EQ mode type from device tree */
@@ -180,6 +189,8 @@ struct tas58xx_priv {
 	bool					is_muted;
 	bool					dsp_initialized;
 	bool					stop_requested;  /* Clock stop latched by trigger: worker must HiZ */
+	bool					clock_stopped;   /* I2S clock absent: hold amp in HiZ */
+	bool					soft_muting;     /* Transient: bring amp up muted for a click-free resume */
 
 	struct work_struct		work;
 	struct mutex			lock;
@@ -189,6 +200,16 @@ struct tas58xx_priv {
 /* Global list of all TAS58XX devices and lock */
 static LIST_HEAD(tas58xx_device_list);
 static DEFINE_MUTEX(tas58xx_list_mutex);
+
+/* The TAS5830M is register-compatible with the TAS5825M for every feature
+ * this driver currently uses (DSP misc, EQ, mixer, per-channel volume, GPIO
+ * config). Treat them the same until (if ever) genuinely 5830M-specific
+ * handling is needed; the TAS5805M remains the odd one out.
+ */
+static inline bool tas58xx_is_5825_compatible(const struct tas58xx_priv *tas58xx)
+{
+	return tas58xx->variant == TAS5825M || tas58xx->variant == TAS5830M;
+}
 
 static void tas58xx_decode_faults(struct device *dev, unsigned int chan,
 				   unsigned int global1, unsigned int global2,
@@ -311,23 +332,42 @@ static void tas58xx_map_db_to_9_23(int db_value, uint8_t buffer[4]) {
 }
 
 /* Compose DEVICE_CTRL_1 (modulation bits 1:0, bridge/PBTL bit 2,
- * switching frequency bits 6:4). The FSW_SEL encoding differs on the
- * TAS5830M, so remap the switch_freq index (order: 768k, 384k, 480k,
- * 576k) to the correct 5830M field value.
+ * switching frequency bits 6:4).
+ *
+ * The FSW_SEL field is NOT a simple sequential index. switch_freq indexes
+ * switch_freq_text[] (0=768k, 1=384k, 2=480k, 3=576k), but the register
+ * field values are non-contiguous and, additionally, the TAS5830M uses a
+ * different encoding than the TAS5805M/TAS5825M. Map explicitly per family:
+ *   5805M/5825M: {768k:0, 384k:1, 480k:3, 576k:4}  (datasheet SW_FREQ table)
+ *   5830M:       {768k:4, 384k:0, 480k:2, 576k:3}
  */
 static unsigned int tas58xx_dctrl1_value(struct tas58xx_priv *tas58xx)
 {
-	unsigned int fsw = tas58xx->switch_freq & 0x7;
-
-	if (tas58xx->variant == TAS5830M) {
-		static const u8 fsw_5830m[4] = { 0x4, 0x0, 0x2, 0x3 };
-
-		fsw = fsw_5830m[tas58xx->switch_freq & 0x3];
-	}
+	static const u8 fsw_field_58xx[4]  = { 0x0, 0x1, 0x3, 0x4 };
+	static const u8 fsw_field_5830m[4] = { 0x4, 0x0, 0x2, 0x3 };
+	unsigned int idx = tas58xx->switch_freq & 0x3;
+	unsigned int fsw = (tas58xx->variant == TAS5830M ?
+			    fsw_field_5830m : fsw_field_58xx)[idx];
 
 	return (tas58xx->modulation_mode & 0x3) |
 	       ((tas58xx->bridge_mode & 0x1) << 2) |
 	       ((fsw & 0x7) << 4);
+}
+
+/* Map the bd_freq index (0=80k, 1=100k, 2=120k, 3=175k) to the ANA_CTRL
+ * BW_CTL field (bits 6:5). The encoding differs between families: the
+ * TAS5830M swaps the 80kHz/100kHz codes relative to the TAS5805M.
+ *   5805M/5825M: {80k:0, 100k:1, 120k:2, 175k:3}
+ *   5830M:       {80k:1, 100k:0, 120k:2, 175k:3}
+ */
+static unsigned int tas58xx_bd_field(struct tas58xx_priv *tas58xx)
+{
+	static const u8 bd_field_58xx[4]  = { 0x0, 0x1, 0x2, 0x3 };
+	static const u8 bd_field_5830m[4] = { 0x1, 0x0, 0x2, 0x3 };
+	unsigned int idx = tas58xx->bd_freq & 0x3;
+
+	return (tas58xx->variant == TAS5830M ?
+		bd_field_5830m : bd_field_58xx)[idx];
 }
 
 static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
@@ -387,6 +427,15 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 				__func__, dctrl1_value);
 	regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_1, dctrl1_value);
 
+	/* Write BD / class-D loop bandwidth (ANA_CTRL bits 6:5). The field
+	 * encoding is variant-specific (see tas58xx_bd_field). Read-modify-write
+	 * so the other analog-control bits keep their reset values.
+	 */
+	regmap_update_bits(rm, TAS58XX_REG_ANA_CTRL, TAS58XX_ANA_CTRL_BD_FREQ_MASK,
+			   tas58xx_bd_field(tas58xx) << 5);
+	dev_dbg(&tas58xx->i2c->dev, "%s: writing ana ctrl bd_freq=%u (%s)\n",
+				__func__, tas58xx->bd_freq, bd_freq_text[tas58xx->bd_freq & 0x3]);
+
 	/* Write DSP misc register (EQ enable/disable)
 	 * bit 0 controls EQ
 	 */
@@ -394,7 +443,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		dev_dbg(&tas58xx->i2c->dev, "%s: writing dsp misc reg 0x%02x\n",
 					__func__, tas58xx->eq_mode);
 		regmap_write(rm, TAS5805M_REG_DSP_MISC, tas58xx->eq_mode & 0x1);
-	} else if (tas58xx->variant == TAS5825M) {
+	} else if (tas58xx_is_5825_compatible(tas58xx)) {
 		SET_BOOK_AND_PAGE(rm, TAS5825M_BOOK_5, TAS5825M_BOOK_5_EQ_PAGE);
 
 		dev_dbg(&tas58xx->i2c->dev, "%s: writing eq gang enable reg 0x%02x\n",
@@ -430,7 +479,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		
 		tas58xx_map_db_to_9_23(tas58xx->mixer_r2r, mixer_buf);
 		regmap_bulk_write(rm, TAS5805M_REG_RIGHT_TO_RIGHT_GAIN, mixer_buf, 4);
-	} else if (tas58xx->variant == TAS5825M) {
+	} else if (tas58xx_is_5825_compatible(tas58xx)) {
 		SET_BOOK_AND_PAGE(rm, TAS5825M_BOOK_5, TAS5825M_BOOK_5_MIXER_PAGE);
 		
 		dev_dbg(&tas58xx->i2c->dev, "%s: mixer gains: L2L=%ddB, R2L=%ddB, L2R=%ddB, R2R=%ddB\n",
@@ -464,7 +513,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		
 		tas58xx_map_db_to_9_23(tas58xx->volume_right, mixer_buf);
 		regmap_bulk_write(rm, TAS5805M_REG_RIGHT_VOLUME, mixer_buf, 4);
-	} else if (tas58xx->variant == TAS5825M) {
+	} else if (tas58xx_is_5825_compatible(tas58xx)) {
 		SET_BOOK_AND_PAGE(rm, TAS5825M_BOOK_5, TAS5825M_BOOK_5_VOLUME_PAGE);
 		
 		dev_dbg(&tas58xx->i2c->dev, "%s: channel volumes: Left=%ddB, Right=%ddB\n",
@@ -479,10 +528,10 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 
 	/* Write EQ band registers or apply crossover
 	 * Apply EQ coefficients for each band based on stored dB values.
-	 * The TAS5830M biquad memory lives in a different book and is not
-	 * mapped here, so skip all DSP-coefficient writes for that variant.
+	 * The TAS5830M is treated as a TAS5825M here and shares its
+	 * coefficient tables.
 	 */
-	if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_15BAND) { 
+	if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_15BAND) { 
 		int current_page = -1;
 		
 		dev_dbg(&tas58xx->i2c->dev, "%s: applying 15-band EQ\n", __func__);
@@ -503,7 +552,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 				regmap_write(rm, reg_value->offset, reg_value->value);
 			}
 		}
-	} else if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_LF_CROSSOVER) {
+	} else if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_LF_CROSSOVER) {
 		/* Apply LF crossover filter coefficients */
 		unsigned int freq_index = tas58xx->crossover_freq;
 		
@@ -530,7 +579,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 			
 			regmap_write(rm, reg_value->offset, reg_value->value);
 		}
-	} else if (tas58xx->variant != TAS5830M && tas58xx->eq_mode_type == TAS58XX_EQ_MODE_HF_CROSSOVER) {
+	} else if (tas58xx->eq_mode_type == TAS58XX_EQ_MODE_HF_CROSSOVER) {
 		/* Apply HF crossover filter coefficients */
 		unsigned int freq_index = tas58xx->crossover_freq;
 		
@@ -564,9 +613,21 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 	/* Return to control port page 0 */	
 	SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
 	
-	/* Set/clear digital soft-mute */
-	uint8_t device_state = (tas58xx->is_muted ? TAS58XX_DCTRL2_MUTE : 0) |
-			TAS58XX_DCTRL2_MODE_PLAY;
+	/* Pick the amplifier power state.
+	 * While the I2S clock is stopped we must stay in HiZ (output
+	 * tri-stated) so the class-D stage doesn't screech on the missing
+	 * clock; any refresh triggered during the stop window (e.g. a mute or
+	 * volume change) must not drag us back into PLAY. Otherwise drive PLAY
+	 * with the digital soft-mute reflecting is_muted. soft_muting is a
+	 * transient flag the resume path uses to come up muted for a
+	 * click-free unmute ramp.
+	 */
+	uint8_t device_state;
+	if (tas58xx->clock_stopped)
+		device_state = TAS58XX_DCTRL2_MODE_HIZ;
+	else
+		device_state = TAS58XX_DCTRL2_MODE_PLAY |
+			((tas58xx->is_muted || tas58xx->soft_muting) ? TAS58XX_DCTRL2_MUTE : 0);
 	dev_dbg(&tas58xx->i2c->dev, "%s: writing device state 0x%02x\n",
 				__func__, device_state);
 	regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_2, device_state);
@@ -1360,6 +1421,40 @@ static int tas58xx_trigger(struct snd_pcm_substream *substream, int cmd,
 	return 0;
 }
 
+/* Poll the codec's clock-fault status until the DAC has locked onto the
+ * I2S bit/frame clock (or a short timeout elapses). Used on resume so the
+ * soft-mute is only released once the clock is stable, avoiding a click.
+ * Must be called with tas58xx->lock held.
+ */
+static bool tas58xx_wait_clock_stable(struct tas58xx_priv *tas58xx)
+{
+	struct regmap *rm = tas58xx->regmap;
+	unsigned int global1;
+	int i;
+
+	SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+
+	for (i = 0; i < 20; i++) {
+		/* Clear latched faults, then check whether the clock fault
+		 * (GLOBAL_FAULT1 bit 2) re-asserts. */
+		regmap_write(rm, TAS58XX_REG_FAULT, TAS58XX_ANALOG_FAULT_CLEAR);
+		usleep_range(5000, 8000);
+
+		if (regmap_read(rm, TAS58XX_REG_GLOBAL_FAULT1, &global1))
+			return false;
+
+		if (!(global1 & BIT(2))) {
+			dev_dbg(&tas58xx->i2c->dev,
+				"%s: clock stable after ~%d ms\n", __func__, (i + 1) * 5);
+			return true;
+		}
+	}
+
+	dev_warn(&tas58xx->i2c->dev,
+		 "%s: clock did not stabilise; unmuting anyway\n", __func__);
+	return false;
+}
+
 static void do_work(struct work_struct *work)
 {
 	struct tas58xx_priv *tas58xx =
@@ -1375,6 +1470,10 @@ static void do_work(struct work_struct *work)
 	 * full deep-sleep power-down later.
 	 */
 	if (tas58xx->stop_requested) {
+		/* Remember the clock is gone so any later refresh keeps us in
+		 * HiZ instead of re-asserting PLAY (which would defeat the
+		 * screech protection). */
+		tas58xx->clock_stopped = true;
 		if (tas58xx->is_powered) {
 			dev_info(&tas58xx->i2c->dev, "%s: clock stop - forcing HiZ\n", __func__);
 			SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
@@ -1386,6 +1485,11 @@ static void do_work(struct work_struct *work)
 
 	dev_dbg(&tas58xx->i2c->dev, "%s: DSP startup\n", 
 		__func__);
+
+	/* Clock is (re)starting. Clear the stopped state and come up muted so
+	 * the unmute below runs as a soft ramp rather than a hard click. */
+	tas58xx->clock_stopped = false;
+	tas58xx->soft_muting = true;
 
 	/* We mustn't issue any I2C transactions until the I2S
 	 * clock is stable. Furthermore, we must allow a 5ms
@@ -1419,7 +1523,7 @@ static void do_work(struct work_struct *work)
 			}
 		}
 
-		if (tas58xx->variant == TAS5825M) {
+		if (tas58xx_is_5825_compatible(tas58xx)) {
 			/* Additional GPIO config for TAS5825M */
 			dev_dbg(&tas58xx->i2c->dev, "%s: sending GPIO config\n", __func__);
 			send_cfg(rm, dsp_cfg_preboot_gpio_config, ARRAY_SIZE(dsp_cfg_preboot_gpio_config));
@@ -1446,11 +1550,24 @@ static void do_work(struct work_struct *work)
 		dev_dbg(&tas58xx->i2c->dev, "%s: DSP already initialized, skipping preboot config\n", __func__);
 	}
 
-	/* Apply current settings */
+	/* Apply current settings. With soft_muting set above, refresh brings
+	 * the amp up in PLAY with the digital mute asserted. */
 	tas58xx_refresh(tas58xx);
 	
 	/* Mark as powered only after successful initialization and refresh */
 	tas58xx->is_powered = true;
+
+	/* Click-free unmute: wait for the DAC to lock onto the freshly
+	 * (re)started I2S clock, then release the soft-mute so the amplifier
+	 * ramps up internally instead of snapping the output from a muted/HiZ
+	 * state straight to full level (the loud click). */
+	tas58xx->soft_muting = false;
+	if (!tas58xx->is_muted) {
+		tas58xx_wait_clock_stable(tas58xx);
+		SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+		dev_dbg(&tas58xx->i2c->dev, "%s: clock stable - releasing soft-mute\n", __func__);
+		regmap_write(rm, TAS58XX_REG_DEVICE_CTRL_2, TAS58XX_DCTRL2_MODE_PLAY);
+	}
 	mutex_unlock(&tas58xx->lock);
 }
 
@@ -1771,6 +1888,24 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		dev_info(dev, "%s: Switching frequency: %s\n", __func__, switch_freq_text[tas58xx->switch_freq]);
 	} else {
 		dev_dbg(dev, "%s: Switching frequency: %s (default)\n", __func__, switch_freq_text[tas58xx->switch_freq]);
+	}
+
+	/* Read BD / class-D frequency from device tree (default: 100kHz)
+	 * 0 = 80kHz
+	 * 1 = 100kHz (default)
+	 * 2 = 120kHz
+	 * 3 = 175kHz
+	 * This is not runtime configurable for stability
+	 */
+	tas58xx->bd_freq = 1; /* Default to 100kHz */
+	if (!device_property_read_u32(dev, "ti,bd-freq", &tas58xx->bd_freq)) {
+		if (tas58xx->bd_freq > 3) {
+			dev_warn(dev, "%s: Invalid BD frequency %u, using 100kHz\n", __func__, tas58xx->bd_freq);
+			tas58xx->bd_freq = 1;
+		}
+		dev_info(dev, "%s: BD frequency: %s\n", __func__, bd_freq_text[tas58xx->bd_freq]);
+	} else {
+		dev_dbg(dev, "%s: BD frequency: %s (default)\n", __func__, bd_freq_text[tas58xx->bd_freq]);
 	}
 
 	/* Read mixer mode from device tree (optional)
