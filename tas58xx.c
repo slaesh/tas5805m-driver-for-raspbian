@@ -1601,7 +1601,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	 * 2 = Hybrid modulation (default)
 	 * This is not runtime configurable for stability
 	 */
-	tas58xx->modulation_mode = 2; /* Default to Hybrid mode */
+	tas58xx->modulation_mode = 0; /* Default to BD modulation */
 	if (!device_property_read_u32(dev, "ti,modulation-mode", &tas58xx->modulation_mode)) {
 		if (tas58xx->modulation_mode > 2) {
 			dev_warn(dev, "%s: Invalid modulation mode %u, using Hybrid\n", __func__, tas58xx->modulation_mode);
@@ -1619,7 +1619,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	 * 3 = 576kHz
 	 * This is not runtime configurable for stability
 	 */
-	tas58xx->switch_freq = 0; /* Default to 768kHz */
+	tas58xx->switch_freq = 1; /* Default to 384kHz */
 	if (!device_property_read_u32(dev, "ti,switching-freq", &tas58xx->switch_freq)) {
 		if (tas58xx->switch_freq > 3) {
 			dev_warn(dev, "%s: Invalid switching frequency %u, using 768kHz\n", __func__, tas58xx->switch_freq);
