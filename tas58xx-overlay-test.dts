@@ -1,0 +1,90 @@
+// Definitions for Louder Raspberry
+// dtc -I dts -O dtb -o /boot/overlays/tas58xx.dtbo tas58xx-overlay.dts
+// bash: "sudo dtoverlay tas58xx <i2creg=...> <pdn_gpio=...> <firmware=...> <eq_mode=...> <mixer_mode=...> <bridge_mode=...> <fault_monitor=...>"
+// /boot/config.txt: "dtoverlay=tas58xx<,i2creg=...><,pdn_gpio=...><,firmware=...><,eq_mode=...><,mixer_mode=...><,bridge_mode=...><,fault_monitor=...>"
+// i2creg: TAS5805M@0x2c-0x2f (default 0x2d), TAS5825M@0x4c-0x4f
+// pdn_gpio: GPIO pin number for power down control (default: 4)
+// firmware: DSP config file name (optional)
+// eq_mode: 0=OFF, 1=15-band (default), 2=LF Crossover, 3=HF Crossover
+// mixer_mode: 0=Stereo (default), 1=Mono, 2=Left, 3=Right
+// bridge_mode: 0=off (default), 1=on
+// fault_monitor: 0=off, 1=on (default)
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "rockchip,rk3328";
+
+    /* Fragment 0: Amplifier on i2c0 */
+    fragment@0 {
+        target = <&i2c0>;
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            status = "okay";
+
+            tas5830: amplifier@60 {
+                compatible = "ti,tas5805m";
+                reg = <0x60>;  
+                #sound-dai-cells = <0>;
+                
+                /* Active High: Driver will drive this HIGH to wake the chip */
+                pdn-gpios = <&gpio2 2 0>;  
+                status = "okay";
+            };
+        };
+    };
+
+    /* Fragment 1: CPU I2S1 interface */
+    fragment@1 {
+        target = <&i2s1>;
+        __overlay__ {
+            #sound-dai-cells = <0>;
+            
+            /* Pin I2S1 clock to GPLL and force exactly 12.288 MHz */
+            assigned-clocks = <&cru 42>;       /* SCLK_I2S1 */
+            assigned-clock-parents = <&cru 4>; /* PLL_GPLL */
+            assigned-clock-rates = <12288000>;
+            
+            pinctrl-names = "default";
+            pinctrl-0 = <&i2s1_sclk &i2s1_lrcktx &i2s1_sdo>;
+            status = "okay";
+        };
+    };
+
+    /* Fragment 2: Sound card linkage */
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            sound {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "TAS5830-Audio";
+                simple-audio-card,format = "i2s";
+
+                /* Force audio subsystem to request perfect 12.288MHz (256 * 48000) */
+                simple-audio-card,mclk-fs = <256>;
+
+                /* NanoPi is the clock master */
+                simple-audio-card,bitclock-master = <&cpu_dai>;
+                simple-audio-card,frame-master = <&cpu_dai>;
+
+                cpu_dai: simple-audio-card,cpu {
+                    sound-dai = <&i2s1>;
+                };
+
+                simple-audio-card,codec {
+                    sound-dai = <&tas5830>;
+                };
+            };
+        };
+    };
+
+    /* Fragment 3: Disable conflicting built-in audio setups */
+    fragment@3 {
+        target-path = "/i2s-sound";
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};

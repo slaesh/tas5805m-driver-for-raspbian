@@ -41,6 +41,19 @@
         target = <&i2s1>;
         __overlay__ {
             #sound-dai-cells = <0>;
+
+            /* Pin I2S1 to GPLL and force exactly 12.288 MHz (256 * 48000).
+             * The RK3328 I2S source defaults to CPLL/16 = 75 MHz, which
+             * cannot divide to 48 kHz (75e6 / (64*48000) = 24.41 -> 48828 Hz,
+             * a ~1.6% fast drift). GPLL (491.52 MHz) divides cleanly:
+             * 491520000 / 40 = 12288000, then / (64*48000) = 4 exactly.
+             * Numeric clock IDs (plain dtc, no cpp): 42 = SCLK_I2S1,
+             * 4 = PLL_GPLL (see dt-bindings/clock/rk3328-cru.h).
+             */
+            assigned-clocks = <&cru 42>;       /* SCLK_I2S1 */
+            assigned-clock-parents = <&cru 4>; /* PLL_GPLL */
+            assigned-clock-rates = <12288000>;
+
             pinctrl-names = "default";
             pinctrl-0 = <&i2s1_sclk &i2s1_lrcktx &i2s1_sdo>;
             status = "okay";
@@ -55,6 +68,11 @@
                 compatible = "simple-audio-card";
                 simple-audio-card,name = "TAS5830-Audio";
                 simple-audio-card,format = "i2s";
+
+                /* Request MCLK = 256 * fs so the machine driver re-asserts
+                 * the exact 12.288 MHz rate on each stream (48 kHz only).
+                 */
+                simple-audio-card,mclk-fs = <256>;
 
                 /* NanoPi is the clock master */
                 simple-audio-card,bitclock-master = <&cpu_dai>;
