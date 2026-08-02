@@ -1559,7 +1559,30 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	 * address.
 	 */
 	tas58xx->vol = TAS58XX_VOLUME_ZERO_DB;
-	tas58xx->gain = TAS58XX_AGAIN_MAX; /* 0dB analog gain */
+	tas58xx->gain = 3; // TAS58XX_AGAIN_MAX; /* 0dB analog gain (max) */
+
+	/* Read analog gain from device tree (optional)
+	 * Register value in 0.5dB steps: 0 = 0dB (max, loudest),
+	 * 31 (0x1F) = -15.5dB (min). Reduce this on high PVDD rails
+	 * (e.g. 24V) to lower the output ceiling and current draw.
+	 */
+	{
+		u32 again;
+
+		if (!device_property_read_u32(dev, "ti,analog-gain", &again)) {
+			if (again > TAS58XX_AGAIN_MIN) {
+				dev_warn(dev, "%s: Invalid analog gain %u, clamping to %u\n",
+					 __func__, again, TAS58XX_AGAIN_MIN);
+				again = TAS58XX_AGAIN_MIN;
+			}
+			tas58xx->gain = again;
+			dev_info(dev, "%s: Analog gain: -%u.%u dB (from device tree)\n",
+				 __func__, again / 2, (again & 1) ? 5 : 0);
+		} else {
+			dev_dbg(dev, "%s: Analog gain: 0 dB (default, max)\n", __func__);
+		}
+	}
+
 	/* Initialize all EQ bands to 0dB (flat response) */
 	for (int i = 0; i < TAS58XX_EQ_BANDS; i++)
 		tas58xx->eq_band[i] = 0;
@@ -1893,7 +1916,7 @@ MODULE_DEVICE_TABLE(i2c, tas58xx_i2c_id);
 #if IS_ENABLED(CONFIG_OF)
 static const struct of_device_id tas58xx_of_match[] = {
 	{ .compatible = "ti,tas5805m", },
-    { .compatible = "ti,tas5830", },
+	{ .compatible = "ti,tas5830", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, tas58xx_of_match);

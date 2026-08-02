@@ -9,85 +9,73 @@
 // mixer_mode: 0=Stereo (default), 1=Mono, 2=Left, 3=Right
 // bridge_mode: 0=off (default), 1=on
 // fault_monitor: 0=off, 1=on (default)
+
 /dts-v1/;
 /plugin/;
 
 / {
-    compatible = "brcm,bcm2835";
+    compatible = "rockchip,rk3328";
 
+    /* Fragment 0: Amplifier on i2c0 */
     fragment@0 {
-        target = <&i2s>;
+        target = <&i2c0>;
         __overlay__ {
-            status = "okay";
-        };
-    };
-
-    fragment@1 {
-        target = <&i2c1>;
-        __overlay__ {
-            status = "okay";
-            clock-frequency = <400000>;
             #address-cells = <1>;
             #size-cells = <0>;
-
-            codec: tas58xx@reg {
-                #sound-dai-cells = <0>;
-                compatible = "ti,tas58xx";
-                reg = <0x2d>;
-//              pvdd-supply = <&audiopwr>;
-                pvdd-supply = <&vdd_3v3_reg>;
-                pdn-gpios = <&gpio 4 0>;
-                /* ti,modulation-mode: 0=BD, 1=1SPW, 2=Hybrid (default) */
-                ti,modulation-mode = <0>;
-                
-                /* ti,switching-freq: 0=768K (default), 1=384K, 2=480K, 3=576K */
-                ti,switching-freq = <0>;
-                
-                /* ti,eq-mode: 0=OFF, 1=15-band (default), 2=LF Crossover (for subwoofer), 3=HF Crossover */
-                ti,eq-mode = <1>;
-                
-                /* ti,bridge-mode: enables PBTL/bridge mode (omit for normal stereo mode) */
-                /* ti,bridge-mode; */
-                
-                /* ti,mixer-mode: 0=Stereo (default), 1=Mono, 2=Left, 3=Right */
-                ti,mixer-mode = <0>;
-                
-                /* ti,fault-monitor: enables fault monitoring ALSA controls (enabled by default for single DAC) */
-                ti,fault-monitor;
-            };
-        };
-    };
-
-    fragment@2 {
-        target = <&sound>;
-        __overlay__ {
             status = "okay";
-            compatible = "simple-audio-card";
-            label = "Louder-Raspberry";
-            simple-audio-card,dai-link {
-                /* DAC */
-                format = "i2s";
-                bitclock-master = <&dailink_master>;
-                frame-master = <&dailink_master>;
-                dailink_master: cpu {
-                        sound-dai = <&i2s>;
-                        dai-tdm-slot-num = <2>;
-                        dai-tdm-slot-width = <32>;
-                };
-            codec {
-                    sound-dai = <&codec>;
+
+            tas5830: amplifier@60 {
+                compatible = "ti,tas5805m";
+                reg = <0x60>;  
+                #sound-dai-cells = <0>;
+                
+                /* Active High: Driver will drive this HIGH to wake the chip */
+                pdn-gpios = <&gpio2 2 0>;  
+                status = "okay";
             };
         };
     };
 
-  };
-    __overrides__ {
-            firmware = <&codec>,"ti,dsp-config-name";  
-            i2creg = <&codec>,"reg:<>";
-            pdn_gpio = <&codec>,"pdn-gpios:4";
-            eq_mode = <&codec>,"ti,eq-mode:0";
-            mixer_mode = <&codec>,"ti,mixer-mode:0";
-            bridge_mode = <&codec>,"ti,bridge-mode?";
-            fault_monitor = <&codec>,"ti,fault-monitor?";
+    /* Fragment 1: CPU I2S1 interface */
+    fragment@1 {
+        target = <&i2s1>;
+        __overlay__ {
+            #sound-dai-cells = <0>;
+            pinctrl-names = "default";
+            pinctrl-0 = <&i2s1_sclk &i2s1_lrcktx &i2s1_sdo>;
+            status = "okay";
+        };
+    };
+
+    /* Fragment 2: Sound card linkage */
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            sound {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "TAS5830-Audio";
+                simple-audio-card,format = "i2s";
+
+                /* NanoPi is the clock master */
+                simple-audio-card,bitclock-master = <&cpu_dai>;
+                simple-audio-card,frame-master = <&cpu_dai>;
+
+                cpu_dai: simple-audio-card,cpu {
+                    sound-dai = <&i2s1>;
+                };
+
+                simple-audio-card,codec {
+                    sound-dai = <&tas5830>;
+                };
+            };
+        };
+    };
+
+    /* Fragment 3: Disable conflicting built-in audio setups */
+    fragment@3 {
+        target-path = "/i2s-sound";
+        __overlay__ {
+            status = "disabled";
+        };
     };
 };
