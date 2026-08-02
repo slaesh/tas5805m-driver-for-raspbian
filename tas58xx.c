@@ -394,7 +394,26 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		dev_warn(&tas58xx->i2c->dev, "%s: fault detected: CHAN=0x%02x, GLOBAL1=0x%02x, GLOBAL2=0x%02x, OT_WARNING=0x%02x\n",
 			__func__, chan, global1, global2, ot_warning);
 
-		/* Optionally, we could take further action here, such as muting the device */
+		/* Self-heal from state-corrupting faults. A PVDD brown-out
+		 * (GLOBAL1 bit0, undervoltage) or an over-temperature shutdown
+		 * (GLOBAL2 bit0) can leave the DSP wedged - the classic symptom is
+		 * loud clicking / no audio that otherwise only a module reload
+		 * fixes, because the driver skips the preboot config once
+		 * dsp_initialized is set. Clear that latch so the next work cycle
+		 * (start/resume) re-runs the full reset + preboot sequence. The
+		 * dsp_initialized guard keeps this to one reset per episode; we
+		 * deliberately do NOT self-schedule here, so a sustained brown-out
+		 * can't spin in a reset loop. (Channel DC and OT *warning* bits are
+		 * protection/status, not DSP corruption, so they don't force a
+		 * reset here.)
+		 */
+		if ((global1 & BIT(0) || global2 & BIT(0)) && tas58xx->dsp_initialized) {
+			dev_warn(&tas58xx->i2c->dev,
+				 "%s: brown-out/thermal fault - will re-init DSP on next start to recover\n",
+				 __func__);
+			tas58xx->dsp_initialized = false;
+		}
+
 		dev_dbg(&tas58xx->i2c->dev, "%s: clearing faults\n",
 			__func__);
 		regmap_write(rm, TAS58XX_REG_FAULT, TAS58XX_ANALOG_FAULT_CLEAR);
