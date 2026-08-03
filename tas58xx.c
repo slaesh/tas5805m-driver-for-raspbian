@@ -187,12 +187,12 @@ struct tas58xx_priv {
 	bool					fault_monitor;  /* Enable fault monitoring ALSA controls */
 	bool					is_powered;
 	bool					is_muted;
-	bool					dsp_initialized;
 	bool					stop_requested;  /* Clock stop latched by trigger: worker must HiZ */
 	bool					clock_stopped;   /* I2S clock absent: hold amp in HiZ */
 	bool					soft_muting;     /* Transient: bring amp up muted for a click-free resume */
 
 	struct work_struct		work;
+	struct delayed_work		fault_work;      /* Periodic fault/warning poller while powered */
 	struct mutex			lock;
 	struct list_head		list;  /* Linked list of all TAS58XX devices */
 };
@@ -393,26 +393,6 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 	if (chan != 0 || global1 != 0 || global2 != 0 || ot_warning != 0) {
 		dev_warn(&tas58xx->i2c->dev, "%s: fault detected: CHAN=0x%02x, GLOBAL1=0x%02x, GLOBAL2=0x%02x, OT_WARNING=0x%02x\n",
 			__func__, chan, global1, global2, ot_warning);
-
-		/* Self-heal from state-corrupting faults. A PVDD brown-out
-		 * (GLOBAL1 bit0, undervoltage) or an over-temperature shutdown
-		 * (GLOBAL2 bit0) can leave the DSP wedged - the classic symptom is
-		 * loud clicking / no audio that otherwise only a module reload
-		 * fixes, because the driver skips the preboot config once
-		 * dsp_initialized is set. Clear that latch so the next work cycle
-		 * (start/resume) re-runs the full reset + preboot sequence. The
-		 * dsp_initialized guard keeps this to one reset per episode; we
-		 * deliberately do NOT self-schedule here, so a sustained brown-out
-		 * can't spin in a reset loop. (Channel DC and OT *warning* bits are
-		 * protection/status, not DSP corruption, so they don't force a
-		 * reset here.)
-		 */
-		if ((global1 & BIT(0) || global2 & BIT(0)) && tas58xx->dsp_initialized) {
-			dev_warn(&tas58xx->i2c->dev,
-				 "%s: brown-out/thermal fault - will re-init DSP on next start to recover\n",
-				 __func__);
-			tas58xx->dsp_initialized = false;
-		}
 
 		dev_dbg(&tas58xx->i2c->dev, "%s: clearing faults\n",
 			__func__);
@@ -1474,6 +1454,40 @@ static bool tas58xx_wait_clock_stable(struct tas58xx_priv *tas58xx)
 	return false;
 }
 
+/* Periodically read and log fault/warning registers while powered, so
+ * over-temp/PVDD/DC events are visible even when nothing else refreshes.
+ * Read-only (a lone clock fault while idle is expected, so it's ignored).
+ */
+static void tas58xx_fault_monitor(struct work_struct *work)
+{
+	struct tas58xx_priv *tas58xx =
+		container_of(work, struct tas58xx_priv, fault_work.work);
+	struct regmap *rm = tas58xx->regmap;
+	unsigned int chan, global1, global2, ot_warning;
+
+	mutex_lock(&tas58xx->lock);
+	if (!tas58xx->is_powered) {
+		mutex_unlock(&tas58xx->lock);
+		return;
+	}
+
+	SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+	regmap_read(rm, TAS58XX_REG_CHAN_FAULT, &chan);
+	regmap_read(rm, TAS58XX_REG_GLOBAL_FAULT1, &global1);
+	regmap_read(rm, TAS58XX_REG_GLOBAL_FAULT2, &global2);
+	regmap_read(rm, TAS58XX_REG_OT_WARNING, &ot_warning);
+
+	if (chan || (global1 & ~BIT(2)) || global2 || ot_warning) {
+		dev_warn(&tas58xx->i2c->dev,
+			 "%s: CHAN=0x%02x GLOBAL1=0x%02x GLOBAL2=0x%02x OT_WARNING=0x%02x\n",
+			 __func__, chan, global1, global2, ot_warning);
+		tas58xx_decode_faults(&tas58xx->i2c->dev, chan, global1, global2, ot_warning);
+	}
+
+	schedule_delayed_work(&tas58xx->fault_work, msecs_to_jiffies(5000));
+	mutex_unlock(&tas58xx->lock);
+}
+
 static void do_work(struct work_struct *work)
 {
 	struct tas58xx_priv *tas58xx =
@@ -1517,8 +1531,8 @@ static void do_work(struct work_struct *work)
 	 */
 	usleep_range(5000, 10000);
 	
-	/* Only send preboot config once per PDN cycle */
-	if (!tas58xx->dsp_initialized) {
+	/* Full reset + preboot config on every power-up (no skip). */
+	{
 		dev_dbg(&tas58xx->i2c->dev, "%s: sending preboot config\n", __func__);
 		send_cfg(rm, dsp_cfg_preboot, ARRAY_SIZE(dsp_cfg_preboot));
 
@@ -1563,10 +1577,6 @@ static void do_work(struct work_struct *work)
 				 __func__, tas58xx->modulation_mode, tas58xx->bridge_mode,
 				 tas58xx->bridge_mode ? "Bridge/PBTL" : "Normal/Stereo",
 				 tas58xx->switch_freq);
-		
-		tas58xx->dsp_initialized = true;
-	} else {
-		dev_dbg(&tas58xx->i2c->dev, "%s: DSP already initialized, skipping preboot config\n", __func__);
 	}
 
 	/* Apply current settings. With soft_muting set above, refresh brings
@@ -1576,6 +1586,8 @@ static void do_work(struct work_struct *work)
 	/* Mark as powered only after successful initialization and refresh */
 	tas58xx->is_powered = true;
 
+	/* Start periodic fault/warning polling for this power-up cycle. */
+	schedule_delayed_work(&tas58xx->fault_work, msecs_to_jiffies(5000));
 	/* Click-free unmute: wait for the DAC to lock onto the freshly
 	 * (re)started I2S clock, then release the soft-mute so the amplifier
 	 * ramps up internally instead of snapping the output from a muted/HiZ
@@ -1609,6 +1621,7 @@ static int tas58xx_dac_event(struct snd_soc_dapm_widget *w,
 	if (event & SND_SOC_DAPM_PRE_PMD) {
 		dev_info(component->dev, "%s: DSP shutdown (deep sleep)\n", __func__);
 		cancel_work_sync(&tas58xx->work);
+		cancel_delayed_work(&tas58xx->fault_work);
 
 		mutex_lock(&tas58xx->lock);
 		if (tas58xx->is_powered) {
@@ -2021,6 +2034,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	usleep_range(10000, 15000);
 
 	INIT_WORK(&tas58xx->work, do_work);
+	INIT_DELAYED_WORK(&tas58xx->fault_work, tas58xx_fault_monitor);
 	mutex_init(&tas58xx->lock);
 	
 	/* Add to device list for trigger synchronization */
@@ -2172,10 +2186,8 @@ static void tas58xx_i2c_remove(struct i2c_client *i2c)
 	mutex_unlock(&tas58xx_list_mutex);
 
 	cancel_work_sync(&tas58xx->work);
+	cancel_delayed_work_sync(&tas58xx->fault_work);
 	snd_soc_unregister_component(dev);
-	mutex_lock(&tas58xx->lock);
-	tas58xx->dsp_initialized = false;
-	mutex_unlock(&tas58xx->lock);
 	gpiod_set_value(tas58xx->gpio_pdn_n, 0);
 	usleep_range(10000, 15000);
 	regulator_disable(tas58xx->pvdd);
