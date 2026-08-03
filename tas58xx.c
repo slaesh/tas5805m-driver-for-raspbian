@@ -1433,7 +1433,8 @@ static bool tas58xx_wait_clock_stable(struct tas58xx_priv *tas58xx)
 
 	SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
 
-	for (i = 0; i < 20; i++) {
+	/* Up to ~200ms: a full reset on every start needs longer to re-lock than a plain resume. */
+	for (i = 0; i < 40; i++) {
 		/* Clear latched faults, then check whether the clock fault
 		 * (GLOBAL_FAULT1 bit 2) re-asserts. */
 		regmap_write(rm, TAS58XX_REG_FAULT, TAS58XX_ANALOG_FAULT_CLEAR);
@@ -1482,6 +1483,8 @@ static void tas58xx_fault_monitor(struct work_struct *work)
 			 "%s: CHAN=0x%02x GLOBAL1=0x%02x GLOBAL2=0x%02x OT_WARNING=0x%02x\n",
 			 __func__, chan, global1, global2, ot_warning);
 		tas58xx_decode_faults(&tas58xx->i2c->dev, chan, global1, global2, ot_warning);
+		/* Clear latched faults so the next poll shows live state, not a stale latch. */
+		regmap_write(rm, TAS58XX_REG_FAULT, TAS58XX_ANALOG_FAULT_CLEAR);
 	}
 
 	schedule_delayed_work(&tas58xx->fault_work, msecs_to_jiffies(5000));
