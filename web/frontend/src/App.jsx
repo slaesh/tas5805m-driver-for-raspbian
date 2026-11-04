@@ -769,7 +769,8 @@ export default function App() {
                 {Object.keys(controls)
                   .filter((k) => k.startsWith('Fault'))
                   .map((faultName) => {
-                    const isFault = controls[faultName]?.value in [1, 'on', '1', true];
+                    const val = controls[faultName]?.value;
+                    const isFault = val === 1 || val === '1' || val === true || val === 'on';
                     const cleanName = faultName.replace('Fault ', '');
                     return (
                       <div
