@@ -651,8 +651,8 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Per-Channel Gain Controls (only rendered if supported by DAC/firmware) */}
-                {controls['Channel Left Gain'] && (
+                {/* Per-Channel Gain Controls (hidden on TAS5830M which lacks per-channel volume in ROM mode) */}
+                {controls['Channel Left Gain'] && status?.chip !== 'TAS5830M' && (
                   <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-800/80">
                     <div>
                       <div className="flex justify-between text-xs mb-1">
