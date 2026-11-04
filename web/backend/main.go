@@ -276,24 +276,55 @@ func getALSAControls() map[string]ControlMeta {
 	if err == nil {
 		lines := strings.Split(string(out), "\n")
 		var currentName string
+		var currentAccess string
+		var currentType string
+		var currentMin *int
+		var currentMax *int
+		var currentOptions []string
+
 		reName := regexp.MustCompile(`name='([^']+)'`)
+		reAccess := regexp.MustCompile(`access=([rw\-v]+)`)
+		reType := regexp.MustCompile(`type=([A-Z]+)`)
 		reLimits := regexp.MustCompile(`,min=(-?\d+),max=(-?\d+)`)
+		reItem := regexp.MustCompile(`Item #\d+ '([^']+)'`)
+
+		newControls := make(map[string]ControlMeta)
 
 		for _, line := range lines {
 			if m := reName.FindStringSubmatch(line); len(m) > 1 {
 				currentName = m[1]
+				currentAccess = ""
+				currentType = "integer"
+				currentMin = nil
+				currentMax = nil
+				currentOptions = nil
 			}
 			if currentName != "" && strings.Contains(line, "; type=") {
+				if tm := reType.FindStringSubmatch(line); len(tm) > 1 {
+					switch tm[1] {
+					case "BOOLEAN":
+						currentType = "boolean"
+					case "ENUMERATED":
+						currentType = "enum"
+					default:
+						currentType = "integer"
+					}
+				}
+				if am := reAccess.FindStringSubmatch(line); len(am) > 1 {
+					currentAccess = am[1]
+				}
 				if lm := reLimits.FindStringSubmatch(line); len(lm) > 2 {
 					if minVal, err := strconv.Atoi(lm[1]); err == nil {
 						if maxVal, err := strconv.Atoi(lm[2]); err == nil {
-							if meta, exists := hw.Controls[currentName]; exists {
-								meta.Min = &minVal
-								meta.Max = &maxVal
-								hw.Controls[currentName] = meta
-							}
+							currentMin = &minVal
+							currentMax = &maxVal
 						}
 					}
+				}
+			}
+			if currentName != "" && strings.Contains(line, "; Item #") {
+				if im := reItem.FindStringSubmatch(line); len(im) > 1 {
+					currentOptions = append(currentOptions, im[1])
 				}
 			}
 			if currentName != "" && strings.Contains(line, ": values=") {
@@ -302,19 +333,41 @@ func getALSAControls() map[string]ControlMeta {
 				subVals := strings.Split(valStr, ",")
 				firstVal := strings.TrimSpace(subVals[0])
 
-				if meta, exists := hw.Controls[currentName]; exists {
-					if n, err := strconv.Atoi(firstVal); err == nil {
-						meta.Value = n
-					} else if strings.EqualFold(firstVal, "on") || strings.EqualFold(firstVal, "true") {
-						meta.Value = 1
-					} else if strings.EqualFold(firstVal, "off") || strings.EqualFold(firstVal, "false") {
-						meta.Value = 0
-					} else {
-						meta.Value = firstVal
-					}
-					hw.Controls[currentName] = meta
+				var val any
+				if n, err := strconv.Atoi(firstVal); err == nil {
+					val = n
+				} else if strings.EqualFold(firstVal, "on") || strings.EqualFold(firstVal, "true") {
+					val = 1
+				} else if strings.EqualFold(firstVal, "off") || strings.EqualFold(firstVal, "false") {
+					val = 0
+				} else {
+					val = firstVal
 				}
+
+				readOnly := !strings.Contains(currentAccess, "w")
+
+				meta := ControlMeta{
+					Name:     currentName,
+					Value:    val,
+					Type:     currentType,
+					Min:      currentMin,
+					Max:      currentMax,
+					ReadOnly: readOnly,
+					Options:  currentOptions,
+				}
+				if old, exists := hw.Controls[currentName]; exists {
+					if meta.Unit == "" {
+						meta.Unit = old.Unit
+					}
+					if len(meta.Options) == 0 {
+						meta.Options = old.Options
+					}
+				}
+				newControls[currentName] = meta
 			}
+		}
+		if len(newControls) > 0 {
+			hw.Controls = newControls
 		}
 	}
 
@@ -332,6 +385,26 @@ func getALSAControls() map[string]ControlMeta {
 		res[k] = v
 	}
 	return res
+}
+
+func persistControlsAsync() {
+	hw.mu.RLock()
+	ctrls := make(map[string]any)
+	for k, v := range hw.Controls {
+		if !v.ReadOnly {
+			ctrls[k] = v.Value
+		}
+	}
+	hw.mu.RUnlock()
+
+	settings := loadSettings()
+	if settings.Controls == nil {
+		settings.Controls = make(map[string]any)
+	}
+	for k, v := range ctrls {
+		settings.Controls[k] = v
+	}
+	_ = saveSettings(settings)
 }
 
 func setALSAControl(name string, value any) error {
@@ -494,12 +567,6 @@ func computeSafeGain(req GainRequest) GainResponse {
 		Explanation:         fmt.Sprintf("Bei ALSA-Stufe %d (Hardware-Register 0x%02X / %.1f dB) erzeugt ein 0 dBFS Signal max. %.1fV Peak (%.1fW RMS an %.0fΩ). Dies verhindert Verzerrung durch %s.", recommendedAlsaVal, recommendedReg, recommendedDB, actualPeak, actualPower, req.SpeakerImpedance, limitingFactor),
 		VoltageLookupTable:  table,
 	}
-		ActualMaxOutput:     math.Round(actualPeak*100) / 100,
-		ActualMaxPower:      math.Round(actualPower*100) / 100,
-		LimitingFactor:      limitingFactor,
-		Explanation:         fmt.Sprintf("At Analog Gain = %.1f dB (Register %d), a full 0 dBFS input produces %.1fV peak (%.1fW into %.0fΩ). This protects against %s without clipping.", recommendedDB, recommendedReg, actualPeak, actualPower, req.SpeakerImpedance, limitingFactor),
-		VoltageLookupTable:  table,
-	}
 }
 
 // -------------------------------------------------------------
@@ -515,9 +582,10 @@ func jsonResponse(w http.ResponseWriter, status int, data any) {
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctrls := getALSAControls()
 
-	vol := 200
+	vol := 102
 	gain := 0
 	eq := true
+	var pvddMeasured float64
 
 	if v, ok := ctrls["Digital Volume"]; ok {
 		if n, ok := v.Value.(int); ok {
@@ -531,6 +599,11 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := ctrls["Equalizer"]; ok {
 		eq = fmt.Sprintf("%v", v.Value) != "0"
+	}
+	if v, ok := ctrls["PVDD Voltage"]; ok {
+		if n, ok := v.Value.(int); ok && n > 0 {
+			pvddMeasured = math.Round((float64(n)/1000.0)*10) / 10.0 // e.g. 24240 -> 24.2
+		}
 	}
 
 	settings := loadSettings()
@@ -548,6 +621,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"digital_volume":   vol,
 		"analog_gain":      gain,
 		"eq_enabled":       eq,
+		"pvdd_measured":    pvddMeasured,
 		"speaker_settings": map[string]any{
 			"pvdd":              settings.PVDD,
 			"speaker_impedance": settings.SpeakerImpedance,
@@ -579,6 +653,8 @@ func handleSetControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	go persistControlsAsync()
+
 	jsonResponse(w, http.StatusOK, map[string]any{"status": "ok", "name": body.Name, "value": body.Value})
 }
 
@@ -594,6 +670,8 @@ func handleBatchControls(w http.ResponseWriter, r *http.Request) {
 	for k, v := range body.Controls {
 		_ = setALSAControl(k, v)
 	}
+
+	go persistControlsAsync()
 
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }

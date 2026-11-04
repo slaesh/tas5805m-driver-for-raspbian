@@ -478,6 +478,15 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		dev_dbg(&tas58xx->i2c->dev, "%s: writing dsp misc reg 0x%02x\n",
 					__func__, tas58xx->eq_mode);
 		regmap_write(rm, TAS5805M_REG_DSP_MISC, tas58xx->eq_mode & 0x1);
+	} else if (tas58xx->variant == TAS5830M) {
+		SET_BOOK_AND_PAGE(rm, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+		/* DSP_CTRL (0x46): Bit 0 (DEF_COEF):
+		 * 0 = host will write coefficient RAM (EQ active)
+		 * 1 = default coefficients loaded into coefficient RAM from ZROM (EQ bypassed/flat)
+		 */
+		dev_dbg(&tas58xx->i2c->dev, "%s: writing DSP_CTRL (0x46) for TAS5830M: DEF_COEF=%d\n",
+					__func__, (tas58xx->eq_mode & 0x1) ? 1 : 0);
+		regmap_write(rm, TAS58XX_REG_DSP_CTRL, (tas58xx->eq_mode & 0x1) ? 0x01 : 0x00);
 	} else if (tas58xx_is_5825_compatible(tas58xx)) {
 		SET_BOOK_AND_PAGE(rm, TAS5825M_BOOK_5, TAS5825M_BOOK_5_EQ_PAGE);
 
@@ -548,7 +557,7 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 		
 		tas58xx_map_db_to_9_23(tas58xx->volume_right, mixer_buf);
 		regmap_bulk_write(rm, TAS5805M_REG_RIGHT_VOLUME, mixer_buf, 4);
-	} else if (tas58xx_is_5825_compatible(tas58xx)) {
+	} else if (tas58xx->variant == TAS5825M || (tas58xx->variant == TAS5830M && tas58xx->dsp_cfg_loaded)) {
 		SET_BOOK_AND_PAGE(rm, TAS5825M_BOOK_5, TAS5825M_BOOK_5_VOLUME_PAGE);
 		
 		dev_dbg(&tas58xx->i2c->dev, "%s: channel volumes: Left=%ddB, Right=%ddB\n",
@@ -1364,6 +1373,53 @@ static const struct snd_kcontrol_new tas58xx_snd_controls_faults[] = {
 	TAS58XX_FAULT("Warning Over Temperature 146C", fault_ctrl_ot_146),
 	TAS58XX_FAULT("Warning Right Channel CBC OC", fault_ctrl_r_cbc_w),
 	TAS58XX_FAULT("Warning Left Channel CBC OC", fault_ctrl_l_cbc_w),
+};
+
+/* PVDD ADC Voltage control handlers (TAS5830M specific) */
+static int tas58xx_pvdd_info(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = 40000; /* in millivolts, up to 40.0V */
+	return 0;
+}
+
+static int tas58xx_pvdd_get(struct snd_kcontrol *kcontrol,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_soc_kcontrol_component(kcontrol);
+	struct tas58xx_priv *tas58xx = snd_soc_component_get_drvdata(component);
+	unsigned int val;
+	int ret;
+
+	if (!tas58xx->is_powered) {
+		ucontrol->value.integer.value[0] = 0;
+		return 0;
+	}
+
+	mutex_lock(&tas58xx->lock);
+	SET_BOOK_AND_PAGE(tas58xx->regmap, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+	ret = regmap_read(tas58xx->regmap, TAS58XX_REG_ADC_RPT, &val);
+	mutex_unlock(&tas58xx->lock);
+
+	if (ret < 0)
+		return ret;
+
+	/* 1 LSB = 0.12V = 120 mV */
+	ucontrol->value.integer.value[0] = val * 120;
+	return 0;
+}
+
+static const struct snd_kcontrol_new tas58xx_snd_controls_pvdd[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "PVDD Voltage",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = tas58xx_pvdd_info,
+		.get = tas58xx_pvdd_get,
+	},
 };
 
 static void send_cfg(struct regmap *rm,
@@ -2182,6 +2238,20 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	gpiod_set_value(tas58xx->gpio_pdn_n, 1);
 	usleep_range(10000, 15000);
 
+	/* Probe DIE_ID once powered to identify TAS5830M reliably before registering controls */
+	{
+		unsigned int die_id;
+		SET_BOOK_AND_PAGE(tas58xx->regmap, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+		if (!regmap_read(tas58xx->regmap, TAS58XX_REG_DIE_ID, &die_id)) {
+			dev_dbg(dev, "%s: probe DIE_ID=0x%02x\n", __func__, die_id);
+			if (die_id == TAS5830M_DIE_ID && tas58xx->variant != TAS5830M) {
+				dev_info(dev, "%s: probe DIE_ID 0x%02x -> switching variant to TAS5830M\n",
+					 __func__, die_id);
+				tas58xx->variant = TAS5830M;
+			}
+		}
+	}
+
 	INIT_WORK(&tas58xx->work, do_work);
 	INIT_DELAYED_WORK(&tas58xx->fault_work, tas58xx_fault_monitor);
 	mutex_init(&tas58xx->lock);
@@ -2240,16 +2310,27 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	num_controls = ARRAY_SIZE(tas58xx_snd_controls_base);
 	if (tas58xx->fault_monitor)
 		num_controls += ARRAY_SIZE(tas58xx_snd_controls_faults);
+	if (tas58xx->variant == TAS5830M)
+		num_controls += ARRAY_SIZE(tas58xx_snd_controls_pvdd);
+
+	/* Channel volume controls are only supported on TAS5805M (Book 0x8C Page 0x2A)
+	 * or when a custom DSP config is loaded. On TAS5830M in ROM mode,
+	 * per-channel DSP volume registers do not exist in the ROM process flow.
+	 */
+	bool support_chan_vol = (tas58xx->variant == TAS5805M || tas58xx->dsp_cfg_loaded);
+
 	if (expose_eq_mixer_controls) {
 		if (tas58xx->eq_mode_type != TAS58XX_EQ_MODE_OFF)
 			num_controls += ARRAY_SIZE(tas58xx_snd_controls_eq_toggle);
 		if (!tas58xx->mixer_mode_from_dt)
 			num_controls += ARRAY_SIZE(tas58xx_snd_controls_mixer);
-		/* Add channel volume controls (mono for bridge mode, stereo otherwise) */
-		if (tas58xx->bridge_mode)
-			num_controls += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_mono);
-		else
-			num_controls += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_stereo);
+		if (support_chan_vol) {
+			/* Add channel volume controls (mono for bridge mode, stereo otherwise) */
+			if (tas58xx->bridge_mode)
+				num_controls += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_mono);
+			else
+				num_controls += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_stereo);
+		}
 	}
 	if (eq_controls)
 		num_controls += eq_controls_size / sizeof(struct snd_kcontrol_new);
@@ -2272,6 +2353,12 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		offset += ARRAY_SIZE(tas58xx_snd_controls_faults);
 	}
 
+	/* Add PVDD Voltage control on TAS5830M */
+	if (tas58xx->variant == TAS5830M) {
+		memcpy(&controls[offset], tas58xx_snd_controls_pvdd, sizeof(tas58xx_snd_controls_pvdd));
+		offset += ARRAY_SIZE(tas58xx_snd_controls_pvdd);
+	}
+
 	if (expose_eq_mixer_controls) {
 		/* Add Equalizer toggle control if EQ mode is not OFF */
 		if (tas58xx->eq_mode_type != TAS58XX_EQ_MODE_OFF) {
@@ -2286,12 +2373,14 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		}
 
 		/* Add per-channel volume controls (mono for bridge mode, stereo otherwise) */
-		if (tas58xx->bridge_mode) {
-			memcpy(&controls[offset], tas58xx_snd_controls_channel_volume_mono, sizeof(tas58xx_snd_controls_channel_volume_mono));
-			offset += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_mono);
-		} else {
-			memcpy(&controls[offset], tas58xx_snd_controls_channel_volume_stereo, sizeof(tas58xx_snd_controls_channel_volume_stereo));
-			offset += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_stereo);
+		if (support_chan_vol) {
+			if (tas58xx->bridge_mode) {
+				memcpy(&controls[offset], tas58xx_snd_controls_channel_volume_mono, sizeof(tas58xx_snd_controls_channel_volume_mono));
+				offset += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_mono);
+			} else {
+				memcpy(&controls[offset], tas58xx_snd_controls_channel_volume_stereo, sizeof(tas58xx_snd_controls_channel_volume_stereo));
+				offset += ARRAY_SIZE(tas58xx_snd_controls_channel_volume_stereo);
+			}
 		}
 	}
 

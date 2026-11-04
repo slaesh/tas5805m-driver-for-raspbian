@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Volume2,
   VolumeX,
@@ -64,6 +64,7 @@ export default function App() {
 
   // Mute memory
   const [prevVolume, setPrevVolume] = useState(200);
+  const initialLoaded = useRef(false);
 
   const fetchStatusAndControls = async () => {
     try {
@@ -77,7 +78,8 @@ export default function App() {
         setStatus(sData);
         setControls(cData);
 
-        if (sData.speaker_settings) {
+        if (!initialLoaded.current && sData.speaker_settings) {
+          initialLoaded.current = true;
           if (sData.speaker_settings.pvdd) setCalcPvdd(sData.speaker_settings.pvdd);
           if (sData.speaker_settings.speaker_impedance) setCalcImpedance(sData.speaker_settings.speaker_impedance);
           if (sData.speaker_settings.speaker_power_rms) setCalcPower(sData.speaker_settings.speaker_power_rms);
@@ -420,9 +422,21 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5 bg-slate-900/60 p-4 rounded-xl border border-slate-800/80">
                 {/* PVDD Voltage */}
                 <div>
-                  <div className="flex justify-between text-xs mb-1">
+                  <div className="flex justify-between items-center text-xs mb-1">
                     <span className="text-slate-300 font-medium">Netzteil-Spannung (PVDD):</span>
-                    <span className="text-cyan-400 font-mono font-bold">{calcPvdd.toFixed(1)} V</span>
+                    <div className="flex items-center space-x-2">
+                      {status?.pvdd_measured ? (
+                        <button
+                          type="button"
+                          onClick={() => setCalcPvdd(status.pvdd_measured)}
+                          className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] px-1.5 py-0.5 rounded font-mono hover:bg-emerald-500/30 transition cursor-pointer"
+                          title="Klicken, um die vom TAS5830 intern gemessene Versorgungsspannung zu übernehmen"
+                        >
+                          ⚡ Gemessen: {status.pvdd_measured.toFixed(1)}V
+                        </button>
+                      ) : null}
+                      <span className="text-cyan-400 font-mono font-bold">{calcPvdd.toFixed(1)} V</span>
+                    </div>
                   </div>
                   <input
                     type="range"
@@ -622,41 +636,43 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Per-Channel Gain Controls */}
-                <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-800/80">
-                  <div>
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="text-slate-300 font-medium">Linker Kanal (L):</span>
-                      <span className="font-mono text-cyan-400">
-                        {controls['Channel Left Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Left Gain']?.value ?? 0) / 20) * 100)}%)
-                      </span>
+                {/* Per-Channel Gain Controls (only rendered if supported by DAC/firmware) */}
+                {controls['Channel Left Gain'] && (
+                  <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-800/80">
+                    <div>
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="text-slate-300 font-medium">Linker Kanal (L):</span>
+                        <span className="font-mono text-cyan-400">
+                          {controls['Channel Left Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Left Gain']?.value ?? 0) / 20) * 100)}%)
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="-110"
+                        max="0"
+                        value={controls['Channel Left Gain']?.value ?? 0}
+                        onChange={(e) => updateControl('Channel Left Gain', parseInt(e.target.value, 10))}
+                        className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min="-110"
-                      max="0"
-                      value={controls['Channel Left Gain']?.value ?? 0}
-                      onChange={(e) => updateControl('Channel Left Gain', parseInt(e.target.value, 10))}
-                      className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="text-slate-300 font-medium">Rechter Kanal (R):</span>
-                      <span className="font-mono text-cyan-400">
-                        {controls['Channel Right Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Right Gain']?.value ?? 0) / 20) * 100)}%)
-                      </span>
+                    <div>
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="text-slate-300 font-medium">Rechter Kanal (R):</span>
+                        <span className="font-mono text-cyan-400">
+                          {controls['Channel Right Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Right Gain']?.value ?? 0) / 20) * 100)}%)
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="-110"
+                        max="0"
+                        value={controls['Channel Right Gain']?.value ?? 0}
+                        onChange={(e) => updateControl('Channel Right Gain', parseInt(e.target.value, 10))}
+                        className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min="-110"
-                      max="0"
-                      value={controls['Channel Right Gain']?.value ?? 0}
-                      onChange={(e) => updateControl('Channel Right Gain', parseInt(e.target.value, 10))}
-                      className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer"
-                    />
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Analog Gain Card */}
