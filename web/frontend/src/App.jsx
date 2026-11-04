@@ -201,23 +201,29 @@ export default function App() {
     fetchStatusAndControls();
   };
 
-  const digitalVol = controls['Digital Volume']?.value ?? 200;
+  const digitalVol = controls['Digital Volume']?.value ?? 102;
   const isMuted = digitalVol === 0;
 
   const toggleMute = () => {
     if (isMuted) {
-      updateControl('Digital Volume', prevVolume || 200);
+      updateControl('Digital Volume', prevVolume || 102);
     } else {
       setPrevVolume(digitalVol);
       updateControl('Digital Volume', 0);
     }
   };
 
-  // Convert digital volume to approx dB
+  // Convert digital volume (0..127) to dB and percentage
+  // In tas58xx.c: hw_vol = 254 - (alsa_vol * 2), db = 24 - (hw_vol / 2) = alsa_vol - 103 dB
   const volDb = useMemo(() => {
-    if (digitalVol === 0) return 'Mute (-∞ dB)';
-    const db = (digitalVol - 207) * 0.5;
-    return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+    if (digitalVol === 0) return 'Mute (-∞ dB / 0%)';
+    const db = digitalVol - 103;
+    const pct = Math.round((digitalVol / 127) * 100);
+    const dbStr = `${db > 0 ? '+' : ''}${db.toFixed(0)} dB`;
+    if (digitalVol === 102 || digitalVol === 103) {
+      return `${dbStr} (${pct}% • 0 dB Ideal)`;
+    }
+    return `${dbStr} (${pct}%)`;
   }, [digitalVol]);
 
   // Visual EQ curve generator
@@ -492,7 +498,7 @@ export default function App() {
 
               {/* Expandable Gain Table */}
               {showTable && calcResult?.table && (
-                <div className="mt-4 pt-4 border-t border-slate-800 max-h-56 overflow-y-auto">
+                <div className="mt-4 pt-4 border-t border-slate-800 max-h-64 overflow-y-auto">
                   <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-center text-xs font-mono">
                     {calcResult.table.map((row) => (
                       <div
@@ -508,8 +514,12 @@ export default function App() {
                       >
                         <div className="font-bold">{row.db}</div>
                         <div className="text-[10px] opacity-75">{row.voltage_peak}V Peak</div>
-                        <div className="text-[9px] mt-0.5">
-                          {row.safe ? <span className="text-emerald-400">Sicher</span> : <span className="text-red-400">Clipping</span>}
+                        <div className="text-[9px] mt-0.5 truncate" title={row.status || (row.safe ? 'Sicher' : 'Clipping')}>
+                          {row.safe ? (
+                            <span className="text-emerald-400">Sicher</span>
+                          ) : (
+                            <span className="text-red-400 font-semibold">{row.status || 'Clipping'}</span>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -533,7 +543,7 @@ export default function App() {
                         {volDb}
                       </span>
                       <span className="text-xs text-slate-400 font-mono">
-                        ({digitalVol} / 255)
+                        ({digitalVol} / 127 • {Math.round((digitalVol / 127) * 100)}%)
                       </span>
                     </div>
                   </div>
@@ -555,16 +565,16 @@ export default function App() {
                       <input
                         type="range"
                         min="0"
-                        max="255"
+                        max="127"
                         value={digitalVol}
                         onChange={(e) => updateControl('Digital Volume', parseInt(e.target.value, 10))}
                         className="w-full h-3 bg-slate-800 rounded-lg appearance-none cursor-pointer"
                       />
                       <div className="flex justify-between text-[11px] text-slate-500 mt-1 font-mono">
-                        <span>0 (Mute)</span>
-                        <span>100</span>
-                        <span>207 (0 dB)</span>
-                        <span>255 (+24 dB)</span>
+                        <span>0 (Mute / 0%)</span>
+                        <span>50 (-53 dB / ~39%)</span>
+                        <span className="text-cyan-400 font-semibold">102 (-1 dB / 80% • 0dB Ideal)</span>
+                        <span className="text-amber-500">127 (+24 dB / 100% Boost)</span>
                       </div>
                     </div>
                   </div>
@@ -575,7 +585,9 @@ export default function App() {
                   <div>
                     <div className="flex justify-between text-xs mb-1">
                       <span className="text-slate-300 font-medium">Linker Kanal (L):</span>
-                      <span className="font-mono text-cyan-400">{controls['Channel Left Gain']?.value ?? 0} dB</span>
+                      <span className="font-mono text-cyan-400">
+                        {controls['Channel Left Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Left Gain']?.value ?? 0) / 20) * 100)}%)
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -589,7 +601,9 @@ export default function App() {
                   <div>
                     <div className="flex justify-between text-xs mb-1">
                       <span className="text-slate-300 font-medium">Rechter Kanal (R):</span>
-                      <span className="font-mono text-cyan-400">{controls['Channel Right Gain']?.value ?? 0} dB</span>
+                      <span className="font-mono text-cyan-400">
+                        {controls['Channel Right Gain']?.value ?? 0} dB ({Math.round(Math.pow(10, (controls['Channel Right Gain']?.value ?? 0) / 20) * 100)}%)
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -612,11 +626,11 @@ export default function App() {
                       <h3 className="text-base font-semibold text-white">Analog Gain</h3>
                     </div>
                     <span className="text-xs font-mono font-bold text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                      -{(controls['Analog Gain']?.value * 0.5 || 0).toFixed(1)} dB
+                      -{(controls['Analog Gain']?.value * 0.5 || 0).toFixed(1)} dB ({Math.round((1 - (controls['Analog Gain']?.value || 0) / 31) * 100)}%)
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mb-4 leading-normal">
-                    Regelt die analoge Vorverstärkung vor der PWM-Endstufe (Register 0x54).
+                    Hardware-Gain der Class-D Endstufe (Register 0x54). Begrenzt die max. Ausgangsspannung passend zur Versorgungsspannung &amp; Lautsprecher.
                   </p>
                   <input
                     type="range"
@@ -627,9 +641,9 @@ export default function App() {
                     className="w-full h-2.5 bg-slate-800 rounded-lg appearance-none cursor-pointer mb-2"
                   />
                   <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>0 (0 dB / 29.5V)</span>
-                    <span>16 (-8 dB)</span>
-                    <span>31 (-15.5 dB)</span>
+                    <span>0 (0 dB / 29.5V Peak)</span>
+                    <span>16 (-8 dB / ~11.7V Peak)</span>
+                    <span>31 (-15.5 dB / ~5.0V Peak)</span>
                   </div>
                 </div>
 

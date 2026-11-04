@@ -81,13 +81,13 @@ func initHardwareState() {
 	// Initialize standard defaults
 	zero := 0
 	min110 := -110
-	max255 := 255
+	max127 := 127
 	max31 := 31
 	min15 := -15
 	max15 := 15
 
 	hw.Controls["Digital Volume"] = ControlMeta{
-		Name: "Digital Volume", Value: 200, Min: &zero, Max: &max255, Type: "integer", Unit: "raw (0-255)",
+		Name: "Digital Volume", Value: 102, Min: &zero, Max: &max127, Type: "integer", Unit: "dB (0-127)",
 	}
 	hw.Controls["Analog Gain"] = ControlMeta{
 		Name: "Analog Gain", Value: 0, Min: &zero, Max: &max31, Type: "integer", Unit: "0.5dB step (0=0dB, 31=-15.5dB)",
@@ -188,10 +188,24 @@ func getALSAControls() map[string]ControlMeta {
 		lines := strings.Split(string(out), "\n")
 		var currentName string
 		reName := regexp.MustCompile(`name='([^']+)'`)
+		reLimits := regexp.MustCompile(`,min=(-?\d+),max=(-?\d+)`)
 
 		for _, line := range lines {
 			if m := reName.FindStringSubmatch(line); len(m) > 1 {
 				currentName = m[1]
+			}
+			if currentName != "" && strings.Contains(line, "; type=") {
+				if lm := reLimits.FindStringSubmatch(line); len(lm) > 2 {
+					if minVal, err := strconv.Atoi(lm[1]); err == nil {
+						if maxVal, err := strconv.Atoi(lm[2]); err == nil {
+							if meta, exists := hw.Controls[currentName]; exists {
+								meta.Min = &minVal
+								meta.Max = &maxVal
+								hw.Controls[currentName] = meta
+							}
+						}
+					}
+				}
 			}
 			if currentName != "" && strings.Contains(line, ": values=") {
 				parts := strings.Split(line, ": values=")
@@ -281,6 +295,7 @@ type VoltageStep struct {
 	DB          string  `json:"db"`
 	VoltagePeak float64 `json:"voltage_peak"`
 	Safe        bool    `json:"safe"`
+	Status      string  `json:"status"`
 }
 
 type GainResponse struct {
@@ -346,11 +361,25 @@ func computeSafeGain(req GainRequest) GainResponse {
 	for step := 0; step < 32; step++ {
 		db := -(float64(step) * 0.5)
 		vPeak := vDacRefPeak * math.Pow(10, db/20.0)
+		isOverRail := vPeak > (vRailPeak + 0.1)
+		isOverSpeaker := vPeak > (vSpeakerPeak + 0.1)
+		safe := !isOverRail && !isOverSpeaker
+
+		status := "Sicher"
+		if isOverRail && isOverSpeaker {
+			status = "Clipping (PVDD) & Überlast"
+		} else if isOverRail {
+			status = "Clipping (PVDD Rail)"
+		} else if isOverSpeaker {
+			status = "Überlast (Speaker)"
+		}
+
 		table = append(table, VoltageStep{
 			Step:        step,
 			DB:          fmt.Sprintf("%.1f dB", db),
 			VoltagePeak: math.Round(vPeak*100) / 100,
-			Safe:        vPeak <= (vSpeakerPeak + 0.2),
+			Safe:        safe,
+			Status:      status,
 		})
 	}
 
