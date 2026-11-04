@@ -27,8 +27,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /tas58xx-studio main.g
 # -------------------------------------------------------------
 FROM alpine:3.20
 RUN apk add --no-cache alsa-utils ca-certificates tzdata && \
-    mkdir -p /data /var/lib/alsa && \
-    chmod 777 /data /var/lib/alsa
+    mkdir -p /data /var/lib/alsa /run/lock && \
+    chmod 777 /data /var/lib/alsa /run/lock
 
 WORKDIR /app
 

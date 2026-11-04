@@ -621,6 +621,7 @@ func handleSaveALSA(w http.ResponseWriter, r *http.Request) {
 	hw.mu.RUnlock()
 
 	if !isMock {
+		_ = os.MkdirAll("/run/lock", 0755)
 		_ = os.MkdirAll("/var/lib/alsa", 0755)
 		cmd := exec.Command("alsactl", "store")
 		if err := cmd.Run(); err != nil {
