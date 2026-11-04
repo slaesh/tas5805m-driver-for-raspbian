@@ -1,0 +1,19 @@
+services:
+  tas58xx-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tas58xx-studio:latest
+    container_name: tas58xx-dsp-studio
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - ALSA_CARD_NAME=${ALSA_CARD_NAME:-LouderRaspberry}
+      - MOCK_MODE=0
+    # ALSA Hardware Device Durchreichung auf dem Target Host
+    devices:
+      - /dev/snd:/dev/snd
+    group_add:
+      - audio

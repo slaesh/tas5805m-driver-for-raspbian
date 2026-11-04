@@ -9,3 +9,13 @@ modules.order
 ..module-common.o.cmd
 .module-common.o
 ottercast
+
+# Debian build directory
+build-deb/
+*.deb
+
+# Web UI artifacts
+web/frontend/node_modules/
+web/frontend/dist/
+web/backend/tas58xx-studio
+

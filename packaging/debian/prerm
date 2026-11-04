@@ -1,0 +1,24 @@
+#!/bin/bash
+set -e
+
+PACKAGE_NAME="tas58xx"
+PACKAGE_VERSION="1.0.0"
+
+if [ -x "$(command -v dkms)" ]; then
+    echo "==> Removing ${PACKAGE_NAME}/${PACKAGE_VERSION} from DKMS..."
+    dkms remove -m "${PACKAGE_NAME}" -v "${PACKAGE_VERSION}" --all || true
+fi
+
+# Remove overlay file
+rm -f /boot/overlay-user/tas58xx.dtbo
+rm -f /boot/overlays/tas58xx.dtbo
+
+# Remove from dietpiEnv.txt
+if [ -f "/boot/dietpiEnv.txt" ]; then
+    sed -i 's/\btas58xx\b//g' /boot/dietpiEnv.txt
+    sed -i 's/  / /g' /boot/dietpiEnv.txt
+    sed -i 's/^user_overlays= $/user_overlays=/' /boot/dietpiEnv.txt
+fi
+
+depmod -a || true
+exit 0

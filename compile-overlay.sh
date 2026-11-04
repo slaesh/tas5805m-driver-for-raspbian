@@ -1,5 +1,14 @@
-dtc -I dts -O dtb -o tas5805m.dtbo tas5805m-overlay.dts && \
-cp tas5805m.dtbo /boot/overlay-user/
+#!/bin/bash
+set -e
+
+# Compile device tree overlay for NanoPi NEO3 / RK3328 (or RPi)
+dtc -I dts -O dtb -o tas58xx.dtbo tas58xx-overlay.dts
+
+echo "Built tas58xx.dtbo successfully."
+if [ -d "/boot/overlay-user" ]; then
+    echo "Installing to /boot/overlay-user/..."
+    sudo cp tas58xx.dtbo /boot/overlay-user/
+fi
 
 # adjust dietpiEnv:
 

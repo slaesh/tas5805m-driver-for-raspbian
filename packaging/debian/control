@@ -1,0 +1,11 @@
+Package: tas58xx-dkms
+Version: 1.0.0
+Section: kernel
+Priority: optional
+Architecture: all
+Maintainer: LouderRaspberry Project <info@example.com>
+Depends: dkms, device-tree-compiler, bash
+Description: Linux kernel driver and device tree overlay for TI TAS5805M/TAS5825M/TAS5830M
+ This package provides the out-of-tree ASoC codec driver and
+ device tree overlays for Texas Instruments TAS58xx audio amplifiers,
+ configured with DKMS for automatic kernel rebuilds on DietPi and Debian.

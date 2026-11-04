@@ -1881,6 +1881,9 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 		} else if (i2c->addr >= 0x4c && i2c->addr <= 0x4f) {
 			tas58xx->variant = TAS5825M;
 			dev_info(dev, "Detected TAS5825M at I2C address 0x%02x\n", i2c->addr);
+		} else if (i2c->addr >= 0x60 && i2c->addr <= 0x63) {
+			tas58xx->variant = TAS5830M;
+			dev_info(dev, "Detected TAS5830M at I2C address 0x%02x\n", i2c->addr);
 		} else {
 			dev_warn(dev, "Unknown I2C address 0x%02x, assuming TAS5825M\n", i2c->addr);
 			tas58xx->variant = TAS5825M;

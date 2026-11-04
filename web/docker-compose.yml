@@ -1,0 +1,21 @@
+services:
+  tas58xx-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tas58xx-studio:latest
+    container_name: tas58xx-dsp-studio
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - ALSA_CARD_NAME=${ALSA_CARD_NAME:-LouderRaspberry}
+      # 0 = Hardware Auto-Detect (Mock falls kein TAS vorhanden), 1 = Always Mock
+      - MOCK_MODE=${MOCK_MODE:-0}
+    # Für lokalen PC-Betrieb (ohne /dev/snd Pass-Through):
+    # Einfach `docker compose up` starten.
+    #
+    # Für echten Raspberry Pi / SBC Hardware-Einsatz:
+    # Starte `docker compose -f docker-compose.prod.yml up -d`
+    # oder nutze docker-compose.yml mit dem prod-Profil.

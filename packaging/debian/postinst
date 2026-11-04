@@ -1,0 +1,57 @@
+#!/bin/bash
+set -e
+
+PACKAGE_NAME="tas58xx"
+PACKAGE_VERSION="1.0.0"
+
+# 1. Register with DKMS
+if [ -x "$(command -v dkms)" ]; then
+    echo "==> Registering and building ${PACKAGE_NAME}/${PACKAGE_VERSION} with DKMS..."
+    dkms add -m "${PACKAGE_NAME}" -v "${PACKAGE_VERSION}" || true
+    dkms build -m "${PACKAGE_NAME}" -v "${PACKAGE_VERSION}" || true
+    dkms install -m "${PACKAGE_NAME}" -v "${PACKAGE_VERSION}" --force || true
+fi
+
+# 2. Compile Device Tree Overlay if dtc is available
+OVERLAY_SRC="/usr/src/${PACKAGE_NAME}-${PACKAGE_VERSION}/tas58xx-overlay.dts"
+if [ -f "$OVERLAY_SRC" ] && [ -x "$(command -v dtc)" ]; then
+    echo "==> Compiling Device Tree overlay..."
+    TMP_DTBO="/tmp/tas58xx.dtbo"
+    dtc -I dts -O dtb -o "$TMP_DTBO" "$OVERLAY_SRC" 2>/dev/null || true
+
+    # DietPi / Armbian on Rockchip (e.g. NanoPi NEO 3)
+    if [ -d "/boot/overlay-user" ]; then
+        echo "==> Copying overlay to /boot/overlay-user/tas58xx.dtbo"
+        cp "$TMP_DTBO" /boot/overlay-user/tas58xx.dtbo
+    elif [ -d "/boot/overlays" ]; then
+        # Standard Raspberry Pi
+        echo "==> Copying overlay to /boot/overlays/tas58xx.dtbo"
+        cp "$TMP_DTBO" /boot/overlays/tas58xx.dtbo
+    fi
+    rm -f "$TMP_DTBO"
+fi
+
+# 3. Configure DietPi boot config (dietpiEnv.txt) for NanoPi NEO3
+if [ -f "/boot/dietpiEnv.txt" ]; then
+    echo "==> Configuring /boot/dietpiEnv.txt for user_overlays=tas58xx..."
+    if grep -q "^user_overlays=" /boot/dietpiEnv.txt; then
+        if ! grep -q "tas58xx" /boot/dietpiEnv.txt; then
+            sed -i 's/^user_overlays=\(.*\)/user_overlays=\1 tas58xx/' /boot/dietpiEnv.txt
+            # clean up leading spaces if user_overlays was empty
+            sed -i 's/^user_overlays= /user_overlays=/' /boot/dietpiEnv.txt
+        fi
+    else
+        echo "user_overlays=tas58xx" >> /boot/dietpiEnv.txt
+    fi
+elif [ -f "/boot/config.txt" ]; then
+    # Raspberry Pi config.txt fallback
+    if ! grep -q "^dtoverlay=tas58xx" /boot/config.txt; then
+        echo "dtoverlay=tas58xx" >> /boot/config.txt
+    fi
+fi
+
+# 4. Update module dependencies
+depmod -a || true
+
+echo "==> tas58xx installation finished. A reboot is recommended to activate the overlay."
+exit 0
