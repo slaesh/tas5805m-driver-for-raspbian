@@ -506,13 +506,17 @@ export default function App() {
                         onClick={() => updateControl('Analog Gain', row.step)}
                         className={`p-2 rounded border cursor-pointer transition ${
                           controls['Analog Gain']?.value === row.step
-                            ? 'bg-cyan-600/40 border-cyan-400 text-white'
+                            ? 'bg-cyan-600/40 border-cyan-400 text-white shadow-md shadow-cyan-500/20 ring-1 ring-cyan-400'
                             : row.safe
                             ? 'bg-slate-900 border-emerald-900/50 text-slate-300 hover:border-emerald-500'
                             : 'bg-red-950/20 border-red-900/40 text-red-300 hover:border-red-600'
                         }`}
                       >
-                        <div className="font-bold">{row.db}</div>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400 border-b border-slate-800 pb-0.5 mb-1">
+                          <span className="font-semibold text-cyan-300">Reg {row.step}</span>
+                          <span className="text-slate-500">0x{row.step.toString(16).toUpperCase().padStart(2, '0')}</span>
+                        </div>
+                        <div className="font-bold text-xs">{row.db}</div>
                         <div className="text-[10px] opacity-75">{row.voltage_peak}V Peak</div>
                         <div className="text-[9px] mt-0.5 truncate" title={row.status || (row.safe ? 'Sicher' : 'Clipping')}>
                           {row.safe ? (
@@ -625,13 +629,24 @@ export default function App() {
                       <Sliders className="w-5 h-5 text-cyan-400" />
                       <h3 className="text-base font-semibold text-white">Analog Gain</h3>
                     </div>
-                    <span className="text-xs font-mono font-bold text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                      -{(controls['Analog Gain']?.value * 0.5 || 0).toFixed(1)} dB ({Math.round((1 - (controls['Analog Gain']?.value || 0) / 31) * 100)}%)
-                    </span>
+                    <div className="flex items-center space-x-2">
+                      <span className="text-xs font-mono font-bold text-slate-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
+                        Reg {controls['Analog Gain']?.value ?? 0}
+                      </span>
+                      <span className="text-xs font-mono font-bold text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
+                        -{(controls['Analog Gain']?.value * 0.5 || 0).toFixed(1)} dB ({Math.round((1 - (controls['Analog Gain']?.value || 0) / 31) * 100)}%)
+                      </span>
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-400 mb-4 leading-normal">
+                  <p className="text-xs text-slate-400 mb-3 leading-normal">
                     Hardware-Gain der Class-D Endstufe (Register 0x54). Begrenzt die max. Ausgangsspannung passend zur Versorgungsspannung &amp; Lautsprecher.
                   </p>
+                  <div className="flex justify-between items-center text-xs mb-1 font-mono">
+                    <span className="text-slate-400">Aktive Hardware-Stufe:</span>
+                    <span className="text-cyan-400 font-bold">
+                      Stufe {controls['Analog Gain']?.value ?? 0} von 31 (0x{(controls['Analog Gain']?.value ?? 0).toString(16).toUpperCase().padStart(2, '0')})
+                    </span>
+                  </div>
                   <input
                     type="range"
                     min="0"
