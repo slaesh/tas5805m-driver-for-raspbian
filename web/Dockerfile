@@ -26,7 +26,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /tas58xx-studio main.g
 # Stage 3: Minimal Production Image with ALSA Tools
 # -------------------------------------------------------------
 FROM alpine:3.20
-RUN apk add --no-cache alsa-utils ca-certificates tzdata
+RUN apk add --no-cache alsa-utils ca-certificates tzdata && \
+    mkdir -p /data /var/lib/alsa && \
+    chmod 777 /data /var/lib/alsa
 
 WORKDIR /app
 
@@ -37,6 +39,9 @@ COPY --from=frontend-builder /app/backend/static /app/static
 ENV PORT=8080
 ENV STATIC_DIR=/app/static
 ENV ALSA_CARD_NAME=LouderRaspberry
+ENV CONFIG_PATH=/data/settings.json
+
+VOLUME ["/data"]
 
 EXPOSE 8080
 

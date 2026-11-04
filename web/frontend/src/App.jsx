@@ -55,10 +55,10 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
-  // Gain Calculator State
+  // Gain Calculator State (default RMS 50W)
   const [calcPvdd, setCalcPvdd] = useState(24.0);
   const [calcImpedance, setCalcImpedance] = useState(8.0);
-  const [calcPower, setCalcPower] = useState(25.0);
+  const [calcPower, setCalcPower] = useState(50.0);
   const [calcResult, setCalcResult] = useState(null);
   const [showTable, setShowTable] = useState(false);
 
@@ -72,8 +72,16 @@ export default function App() {
         fetch('/api/controls')
       ]);
       if (sRes.ok && cRes.ok) {
-        setStatus(await sRes.json());
-        setControls(await cRes.json());
+        const sData = await sRes.json();
+        const cData = await cRes.json();
+        setStatus(sData);
+        setControls(cData);
+
+        if (sData.speaker_settings) {
+          if (sData.speaker_settings.pvdd) setCalcPvdd(sData.speaker_settings.pvdd);
+          if (sData.speaker_settings.speaker_impedance) setCalcImpedance(sData.speaker_settings.speaker_impedance);
+          if (sData.speaker_settings.speaker_power_rms) setCalcPower(sData.speaker_settings.speaker_power_rms);
+        }
       }
     } catch (err) {
       console.error('Fetch error:', err);
@@ -111,6 +119,22 @@ export default function App() {
     };
     runCalc();
   }, [calcPvdd, calcImpedance, calcPower, status?.bridge_mode]);
+
+  // Automatically persist speaker parameters in settings.json with 800ms debounce
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pvdd: calcPvdd,
+          speaker_impedance: calcImpedance,
+          speaker_power_rms: calcPower,
+        }),
+      }).catch(console.error);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [calcPvdd, calcImpedance, calcPower]);
 
   const updateControl = async (name, value) => {
     // Optimistic UI update
@@ -163,9 +187,17 @@ export default function App() {
   const saveAlsaState = async () => {
     setSaving(true);
     try {
-      const res = await fetch('/api/save', { method: 'POST' });
+      const res = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pvdd: calcPvdd,
+          speaker_impedance: calcImpedance,
+          speaker_power_rms: calcPower,
+        }),
+      });
       if (res.ok) {
-        showMessage('ALSA-Zustand dauerhaft gespeichert (bleibt nach Neustart erhalten)!');
+        showMessage('Einstellungen & ALSA-Zustand dauerhaft gespeichert (bleibt nach Neustart erhalten)!');
       }
     } catch (e) {
       showMessage('Fehler beim Speichern');
@@ -440,7 +472,7 @@ export default function App() {
                   <input
                     type="range"
                     min="5"
-                    max="60"
+                    max="100"
                     step="1"
                     value={calcPower}
                     onChange={(e) => setCalcPower(parseFloat(e.target.value))}
@@ -449,7 +481,8 @@ export default function App() {
                   <div className="flex justify-between text-[10px] text-slate-500 mt-1 font-mono">
                     <span>10W (Kompakt)</span>
                     <span>25W (Regalbox)</span>
-                    <span>50W (Max)</span>
+                    <span>50W (Standard)</span>
+                    <span>100W (Max)</span>
                   </div>
                 </div>
               </div>

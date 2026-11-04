@@ -1119,6 +1119,9 @@ static int tas58xx_fault_get(struct snd_kcontrol *kcontrol,
 
 	mutex_lock(&tas58xx->lock);
 	
+	/* Ensure we are reading from Book 0, Page 0 for fault registers */
+	SET_BOOK_AND_PAGE(tas58xx->regmap, TAS58XX_BOOK_CONTROL_PORT, TAS58XX_REG_PAGE_0);
+
 	/* Read the fault register */
 	regmap_read(tas58xx->regmap, ctrl->reg, &reg_value);
 	
@@ -2003,16 +2006,16 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	tas58xx->eq_mode = 0; /* EQ On */
 	tas58xx->crossover_freq = 0; /* OFF */
 
-	/* Read EQ mode type from device tree (default: off)
+	/* Read EQ mode type from device tree (default: 15-band)
 	 * 0 = OFF - no EQ processing
-	 * 1 = 15-band - traditional 15-band parametric EQ
+	 * 1 = 15-band - traditional 15-band parametric EQ (default)
 	 * 2 = crossover - crossover filter mode
 	 */
-	tas58xx->eq_mode_type = TAS58XX_EQ_MODE_OFF;
+	tas58xx->eq_mode_type = TAS58XX_EQ_MODE_15BAND;
 	if (!device_property_read_u32(dev, "ti,eq-mode", (u32 *)&tas58xx->eq_mode_type)) {
 		if (tas58xx->eq_mode_type > TAS58XX_EQ_MODE_HF_CROSSOVER) {
-			dev_warn(dev, "%s: Invalid EQ mode %u, using OFF\n", __func__, tas58xx->eq_mode_type);
-			tas58xx->eq_mode_type = TAS58XX_EQ_MODE_OFF;
+			dev_warn(dev, "%s: Invalid EQ mode %u, using 15-band\n", __func__, tas58xx->eq_mode_type);
+			tas58xx->eq_mode_type = TAS58XX_EQ_MODE_15BAND;
 		}
 		switch (tas58xx->eq_mode_type) {
 		case TAS58XX_EQ_MODE_OFF:
@@ -2029,7 +2032,7 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 			break;
 		}
 	} else {
-		dev_dbg(dev, "%s: EQ mode: OFF (default)\n", __func__);
+		dev_info(dev, "%s: EQ mode: 15-band parametric EQ (default)\n", __func__);
 	}
 
 	/* Read modulation mode from device tree (default: Hybrid mode)
@@ -2160,11 +2163,12 @@ static int tas58xx_i2c_probe(struct i2c_client *i2c)
 	 * When enabled, fault monitoring ALSA controls will be available
 	 * Note: In dual-DAC configurations, disable this to reduce control clutter
 	 */
-	tas58xx->fault_monitor = device_property_read_bool(dev, "ti,fault-monitor");
-	if (tas58xx->fault_monitor) {
-		dev_info(dev, "%s: Fault monitoring enabled via device tree\n", __func__);
+	if (device_property_read_bool(dev, "ti,disable-fault-monitor")) {
+		tas58xx->fault_monitor = false;
+		dev_dbg(dev, "%s: Fault monitoring disabled via device tree\n", __func__);
 	} else {
-		dev_dbg(dev, "%s: Fault monitoring disabled\n", __func__);
+		tas58xx->fault_monitor = true;
+		dev_info(dev, "%s: Fault monitoring enabled (default)\n", __func__);
 	}
 
 	ret = regulator_enable(tas58xx->pvdd);

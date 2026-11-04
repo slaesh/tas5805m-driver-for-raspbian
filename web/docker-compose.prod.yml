@@ -15,5 +15,11 @@ services:
     # ALSA Hardware Device Durchreichung auf dem Target Host
     devices:
       - /dev/snd:/dev/snd
+    volumes:
+      - tas58xx-data:/data
+      - /var/lib/alsa:/var/lib/alsa:rw
     group_add:
       - audio
+
+volumes:
+  tas58xx-data:

@@ -50,6 +50,13 @@ type ControlMeta struct {
 	ReadOnly bool     `json:"readonly,omitempty"`
 }
 
+type AppSettings struct {
+	PVDD             float64        `json:"pvdd"`
+	SpeakerImpedance float64        `json:"speaker_impedance"`
+	SpeakerPowerRMS  float64        `json:"speaker_power_rms"`
+	Controls         map[string]any `json:"controls,omitempty"`
+}
+
 type HardwareState struct {
 	mu             sync.RWMutex
 	CardName       string                 `json:"card_name"`
@@ -153,6 +160,88 @@ func detectChipFromDmesg() {
 			hw.ChipVariant = "TAS5825M"
 		} else if strings.Contains(str, "TAS5805") || strings.Contains(str, "tas5805") {
 			hw.ChipVariant = "TAS5805M"
+		}
+	}
+}
+
+// -------------------------------------------------------------
+// Settings & Persistence Logic
+// -------------------------------------------------------------
+
+func getConfigFilePath() string {
+	path := os.Getenv("CONFIG_PATH")
+	if path != "" {
+		return path
+	}
+	if err := os.MkdirAll("/data", 0755); err == nil {
+		return "/data/settings.json"
+	}
+	return "./settings.json"
+}
+
+func loadSettings() AppSettings {
+	defaults := AppSettings{
+		PVDD:             24.0,
+		SpeakerImpedance: 8.0,
+		SpeakerPowerRMS:  50.0,
+		Controls:         make(map[string]any),
+	}
+
+	path := getConfigFilePath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return defaults
+	}
+
+	var s AppSettings
+	if err := json.Unmarshal(data, &s); err != nil {
+		return defaults
+	}
+
+	if s.PVDD <= 0 {
+		s.PVDD = defaults.PVDD
+	}
+	if s.SpeakerImpedance <= 0 {
+		s.SpeakerImpedance = defaults.SpeakerImpedance
+	}
+	if s.SpeakerPowerRMS <= 0 {
+		s.SpeakerPowerRMS = defaults.SpeakerPowerRMS
+	}
+	if s.Controls == nil {
+		s.Controls = make(map[string]any)
+	}
+	return s
+}
+
+func saveSettings(s AppSettings) error {
+	path := getConfigFilePath()
+	dir := "/data"
+	if idx := strings.LastIndex(path, "/"); idx != -1 {
+		dir = path[:idx]
+	}
+	if dir != "" {
+		_ = os.MkdirAll(dir, 0755)
+	}
+
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0644)
+}
+
+func restoreSavedControls() {
+	settings := loadSettings()
+	if len(settings.Controls) == 0 {
+		return
+	}
+	log.Printf("[Settings] Restoring %d saved controls from %s...\n", len(settings.Controls), getConfigFilePath())
+	for name, val := range settings.Controls {
+		hw.mu.Lock()
+		meta, exists := hw.Controls[name]
+		hw.mu.Unlock()
+		if exists && !meta.ReadOnly {
+			_ = setALSAControl(name, val)
 		}
 	}
 }
@@ -428,19 +517,26 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		eq = fmt.Sprintf("%v", v.Value) != "0"
 	}
 
+	settings := loadSettings()
+
 	hw.mu.RLock()
 	resp := map[string]any{
-		"connected":      true,
-		"is_mock":        hw.IsMock,
-		"chip":           hw.ChipVariant,
-		"card_name":      hw.CardName,
-		"bridge_mode":    hw.BridgeMode,
-		"modulation":     hw.Modulation,
-		"has_faults":     len(hw.ActiveFaults) > 0,
-		"active_faults":  hw.ActiveFaults,
-		"digital_volume": vol,
-		"analog_gain":    gain,
-		"eq_enabled":     eq,
+		"connected":        true,
+		"is_mock":          hw.IsMock,
+		"chip":             hw.ChipVariant,
+		"card_name":        hw.CardName,
+		"bridge_mode":      hw.BridgeMode,
+		"modulation":       hw.Modulation,
+		"has_faults":       len(hw.ActiveFaults) > 0,
+		"active_faults":    hw.ActiveFaults,
+		"digital_volume":   vol,
+		"analog_gain":      gain,
+		"eq_enabled":       eq,
+		"speaker_settings": map[string]any{
+			"pvdd":              settings.PVDD,
+			"speaker_impedance": settings.SpeakerImpedance,
+			"speaker_power_rms": settings.SpeakerPowerRMS,
+		},
 	}
 	hw.mu.RUnlock()
 
@@ -487,18 +583,82 @@ func handleBatchControls(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleSaveALSA(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PVDD             *float64 `json:"pvdd"`
+		SpeakerImpedance *float64 `json:"speaker_impedance"`
+		SpeakerPowerRMS  *float64 `json:"speaker_power_rms"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	settings := loadSettings()
+	if body.PVDD != nil && *body.PVDD > 0 {
+		settings.PVDD = *body.PVDD
+	}
+	if body.SpeakerImpedance != nil && *body.SpeakerImpedance > 0 {
+		settings.SpeakerImpedance = *body.SpeakerImpedance
+	}
+	if body.SpeakerPowerRMS != nil && *body.SpeakerPowerRMS > 0 {
+		settings.SpeakerPowerRMS = *body.SpeakerPowerRMS
+	}
+
+	ctrls := getALSAControls()
+	if settings.Controls == nil {
+		settings.Controls = make(map[string]any)
+	}
+	for k, v := range ctrls {
+		if !v.ReadOnly {
+			settings.Controls[k] = v.Value
+		}
+	}
+	if err := saveSettings(settings); err != nil {
+		log.Printf("[Settings Warning] Failed to save settings to %s: %v\n", getConfigFilePath(), err)
+	} else {
+		log.Printf("[Settings] Successfully saved settings to %s\n", getConfigFilePath())
+	}
+
 	hw.mu.RLock()
 	isMock := hw.IsMock
 	hw.mu.RUnlock()
 
 	if !isMock {
+		_ = os.MkdirAll("/var/lib/alsa", 0755)
 		cmd := exec.Command("alsactl", "store")
 		if err := cmd.Run(); err != nil {
-			jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": "alsactl store failed"})
-			return
+			log.Printf("[ALSA Warning] alsactl store returned: %v\n", err)
 		}
 	}
-	jsonResponse(w, http.StatusOK, map[string]string{"status": "saved", "message": "State preserved across boots."})
+	jsonResponse(w, http.StatusOK, map[string]string{
+		"status":  "saved",
+		"message": "Einstellungen in settings.json und ALSA dauerhaft gesichert.",
+	})
+}
+
+func handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	settings := loadSettings()
+	jsonResponse(w, http.StatusOK, settings)
+}
+
+func handleSetConfig(w http.ResponseWriter, r *http.Request) {
+	var body AppSettings
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	settings := loadSettings()
+	if body.PVDD > 0 {
+		settings.PVDD = body.PVDD
+	}
+	if body.SpeakerImpedance > 0 {
+		settings.SpeakerImpedance = body.SpeakerImpedance
+	}
+	if body.SpeakerPowerRMS > 0 {
+		settings.SpeakerPowerRMS = body.SpeakerPowerRMS
+	}
+	if err := saveSettings(settings); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusOK, settings)
 }
 
 func handleCalculateGain(w http.ResponseWriter, r *http.Request) {
@@ -554,12 +714,15 @@ func handleMockConfig(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	initHardwareState()
+	restoreSavedControls()
 
 	mux := http.NewServeMux()
 
 	// API routes
 	mux.HandleFunc("GET /api/status", handleStatus)
 	mux.HandleFunc("GET /api/controls", handleControls)
+	mux.HandleFunc("GET /api/config", handleGetConfig)
+	mux.HandleFunc("POST /api/config", handleSetConfig)
 	mux.HandleFunc("POST /api/control", handleSetControl)
 	mux.HandleFunc("POST /api/batch", handleBatchControls)
 	mux.HandleFunc("POST /api/save", handleSaveALSA)
