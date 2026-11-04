@@ -424,6 +424,12 @@ static void tas58xx_refresh(struct tas58xx_priv *tas58xx)
 				__func__, tas58xx->vol);
 	regmap_write(rm, TAS58XX_REG_VOL_CTRL, tas58xx->vol);
 
+	/* Configure soft volume ramp rate in DIG_VOL_CTRL2 (0x4E): 0x11 = 0.5 dB / 2 samples ramp */
+	regmap_write(rm, TAS58XX_REG_DIG_VOL_CTRL2, 0x11);
+
+	/* Disable hardware auto-mute on silence (0x50): prevents clicks/pops during fade-outs and quiet song passages */
+	regmap_write(rm, TAS58XX_REG_AUTO_MUTE_CTRL, 0x00);
+
 	/* Write analog gain register
 	 * Register value 0=0dB, 31=-15.5dB, 0.5dB steps
 	 */

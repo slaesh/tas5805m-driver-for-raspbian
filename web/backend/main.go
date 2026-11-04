@@ -270,7 +270,7 @@ func setALSAControl(name string, value any) error {
 		}
 	}
 
-	cmd := exec.Command("amixer", "-c", hw.CardName, "cset", fmt.Sprintf("name='%s'", name), valStr)
+	cmd := exec.Command("amixer", "-c", hw.CardName, "cset", fmt.Sprintf("name='%s'", name), "--", valStr)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		log.Printf("[ALSA Error] cset %s -> %v: %s", name, err, string(out))
