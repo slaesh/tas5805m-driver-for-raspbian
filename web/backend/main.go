@@ -380,6 +380,8 @@ type GainRequest struct {
 }
 
 type VoltageStep struct {
+	AlsaVal     int     `json:"alsa_val"`
+	HwReg       int     `json:"hw_reg"`
 	Step        int     `json:"step"`
 	DB          string  `json:"db"`
 	VoltagePeak float64 `json:"voltage_peak"`
@@ -388,6 +390,7 @@ type VoltageStep struct {
 }
 
 type GainResponse struct {
+	RecommendedAlsaVal  int           `json:"recommended_alsa_val"`
 	RecommendedReg      int           `json:"recommended_analog_gain_reg"`
 	RecommendedDB       string        `json:"recommended_analog_gain_db"`
 	SpeakerMaxPeak      float64       `json:"speaker_max_peak_voltage"`
@@ -408,7 +411,7 @@ func computeSafeGain(req GainRequest) GainResponse {
 		req.SpeakerImpedance = 8.0
 	}
 	if req.SpeakerPowerRMS <= 0 {
-		req.SpeakerPowerRMS = 25.0
+		req.SpeakerPowerRMS = 50.0
 	}
 
 	vSpeakerRMS := math.Sqrt(req.SpeakerPowerRMS * req.SpeakerImpedance)
@@ -416,16 +419,18 @@ func computeSafeGain(req GainRequest) GainResponse {
 	vRailPeak := math.Max(0, req.PVDD-0.6)
 
 	effectiveMaxPeak := math.Min(vSpeakerPeak, vRailPeak)
-	vDacRefPeak := 29.5 // TAS58xx full scale 0 dBFS output at 0dB gain
+	vDacRefPeak := 29.5 // TAS58xx full scale 0 dBFS output at 0dB gain (Reg 0 / ALSA 31)
 
 	var recommendedReg int
+	var recommendedAlsaVal int
 	var recommendedDB float64
 	var limitingFactor string
 
 	if effectiveMaxPeak >= vDacRefPeak {
 		recommendedReg = 0
+		recommendedAlsaVal = 31
 		recommendedDB = 0.0
-		limitingFactor = "None (Hardware Full Scale is safe)"
+		limitingFactor = "Kein Limit (0 dB / Hardware Maximum ist sicher)"
 	} else {
 		neededDB := 20 * math.Log10(effectiveMaxPeak/vDacRefPeak)
 		steps := math.Ceil(math.Abs(neededDB) / 0.5)
@@ -433,12 +438,13 @@ func computeSafeGain(req GainRequest) GainResponse {
 			steps = 31
 		}
 		recommendedReg = int(steps)
+		recommendedAlsaVal = 31 - recommendedReg
 		recommendedDB = -(float64(recommendedReg) * 0.5)
 
 		if vSpeakerPeak < vRailPeak {
-			limitingFactor = fmt.Sprintf("Speaker Power Rating (%.1fW @ %.0fΩ)", req.SpeakerPowerRMS, req.SpeakerImpedance)
+			limitingFactor = fmt.Sprintf("Lautsprecher Nennbelastbarkeit (%.1fW @ %.0fΩ)", req.SpeakerPowerRMS, req.SpeakerImpedance)
 		} else {
-			limitingFactor = fmt.Sprintf("PVDD Supply Rail Limit (%.1fV)", req.PVDD)
+			limitingFactor = fmt.Sprintf("Netzteil-Spannung PVDD (%.1fV Rail)", req.PVDD)
 		}
 	}
 
@@ -447,8 +453,9 @@ func computeSafeGain(req GainRequest) GainResponse {
 	actualPower := (actualRMS * actualRMS) / req.SpeakerImpedance
 
 	var table []VoltageStep
-	for step := 0; step < 32; step++ {
-		db := -(float64(step) * 0.5)
+	for alsaVal := 0; alsaVal < 32; alsaVal++ {
+		hwReg := 31 - alsaVal
+		db := float64(alsaVal-31) * 0.5
 		vPeak := vDacRefPeak * math.Pow(10, db/20.0)
 		isOverRail := vPeak > (vRailPeak + 0.1)
 		isOverSpeaker := vPeak > (vSpeakerPeak + 0.1)
@@ -456,15 +463,17 @@ func computeSafeGain(req GainRequest) GainResponse {
 
 		status := "Sicher"
 		if isOverRail && isOverSpeaker {
-			status = "Clipping (PVDD) & Überlast"
+			status = "Clipping & Überlast"
 		} else if isOverRail {
-			status = "Clipping (PVDD Rail)"
+			status = "Clipping (PVDD)"
 		} else if isOverSpeaker {
 			status = "Überlast (Speaker)"
 		}
 
 		table = append(table, VoltageStep{
-			Step:        step,
+			AlsaVal:     alsaVal,
+			HwReg:       hwReg,
+			Step:        alsaVal,
 			DB:          fmt.Sprintf("%.1f dB", db),
 			VoltagePeak: math.Round(vPeak*100) / 100,
 			Safe:        safe,
@@ -473,11 +482,18 @@ func computeSafeGain(req GainRequest) GainResponse {
 	}
 
 	return GainResponse{
+		RecommendedAlsaVal:  recommendedAlsaVal,
 		RecommendedReg:      recommendedReg,
 		RecommendedDB:       fmt.Sprintf("%.1f dB", recommendedDB),
 		SpeakerMaxPeak:      math.Round(vSpeakerPeak*100) / 100,
 		SpeakerMaxRMS:       math.Round(vSpeakerRMS*100) / 100,
 		RailMaxPeak:         math.Round(vRailPeak*100) / 100,
+		ActualMaxOutput:     math.Round(actualPeak*100) / 100,
+		ActualMaxPower:      math.Round(actualPower*100) / 100,
+		LimitingFactor:      limitingFactor,
+		Explanation:         fmt.Sprintf("Bei ALSA-Stufe %d (Hardware-Register 0x%02X / %.1f dB) erzeugt ein 0 dBFS Signal max. %.1fV Peak (%.1fW RMS an %.0fΩ). Dies verhindert Verzerrung durch %s.", recommendedAlsaVal, recommendedReg, recommendedDB, actualPeak, actualPower, req.SpeakerImpedance, limitingFactor),
+		VoltageLookupTable:  table,
+	}
 		ActualMaxOutput:     math.Round(actualPeak*100) / 100,
 		ActualMaxPower:      math.Round(actualPower*100) / 100,
 		LimitingFactor:      limitingFactor,

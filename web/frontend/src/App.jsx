@@ -512,7 +512,7 @@ export default function App() {
 
                   <div className="flex flex-col sm:flex-row gap-2 flex-shrink-0 w-full md:w-auto">
                     <button
-                      onClick={() => updateControl('Analog Gain', calcResult.recommended_analog_gain_reg)}
+                      onClick={() => updateControl('Analog Gain', calcResult.recommended_alsa_val ?? (31 - calcResult.recommended_analog_gain_reg))}
                       className="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-semibold text-xs px-4 py-2.5 rounded-lg shadow-lg shadow-cyan-600/30 flex items-center justify-center space-x-2 transition"
                     >
                       <CheckCircle2 className="w-4 h-4" />
@@ -533,33 +533,38 @@ export default function App() {
               {showTable && calcResult?.table && (
                 <div className="mt-4 pt-4 border-t border-slate-800 max-h-64 overflow-y-auto">
                   <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-center text-xs font-mono">
-                    {calcResult.table.map((row) => (
-                      <div
-                        key={row.step}
-                        onClick={() => updateControl('Analog Gain', row.step)}
-                        className={`p-2 rounded border cursor-pointer transition ${
-                          controls['Analog Gain']?.value === row.step
-                            ? 'bg-cyan-600/40 border-cyan-400 text-white shadow-md shadow-cyan-500/20 ring-1 ring-cyan-400'
-                            : row.safe
-                            ? 'bg-slate-900 border-emerald-900/50 text-slate-300 hover:border-emerald-500'
-                            : 'bg-red-950/20 border-red-900/40 text-red-300 hover:border-red-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-[10px] text-slate-400 border-b border-slate-800 pb-0.5 mb-1">
-                          <span className="font-semibold text-cyan-300">Reg {row.step}</span>
-                          <span className="text-slate-500">0x{row.step.toString(16).toUpperCase().padStart(2, '0')}</span>
+                    {calcResult.table.map((row) => {
+                      const alsaVal = row.alsa_val ?? row.step;
+                      const hwReg = row.hw_reg ?? (31 - alsaVal);
+                      const isSelected = controls['Analog Gain']?.value === alsaVal;
+                      return (
+                        <div
+                          key={alsaVal}
+                          onClick={() => updateControl('Analog Gain', alsaVal)}
+                          className={`p-2 rounded border cursor-pointer transition ${
+                            isSelected
+                              ? 'bg-cyan-600/40 border-cyan-400 text-white shadow-md shadow-cyan-500/20 ring-1 ring-cyan-400'
+                              : row.safe
+                              ? 'bg-slate-900 border-emerald-900/50 text-slate-300 hover:border-emerald-500'
+                              : 'bg-red-950/20 border-red-900/40 text-red-300 hover:border-red-600'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 border-b border-slate-800 pb-0.5 mb-1">
+                            <span className="font-semibold text-cyan-300">Stufe {alsaVal}</span>
+                            <span className="text-slate-500 font-mono text-[9px]">Reg {hwReg}</span>
+                          </div>
+                          <div className="font-bold text-xs">{row.db}</div>
+                          <div className="text-[10px] opacity-75">{row.voltage_peak}V Peak</div>
+                          <div className="text-[9px] mt-0.5 truncate" title={row.status || (row.safe ? 'Sicher' : 'Clipping')}>
+                            {row.safe ? (
+                              <span className="text-emerald-400">Sicher</span>
+                            ) : (
+                              <span className="text-red-400 font-semibold">{row.status || 'Clipping'}</span>
+                            )}
+                          </div>
                         </div>
-                        <div className="font-bold text-xs">{row.db}</div>
-                        <div className="text-[10px] opacity-75">{row.voltage_peak}V Peak</div>
-                        <div className="text-[9px] mt-0.5 truncate" title={row.status || (row.safe ? 'Sicher' : 'Clipping')}>
-                          {row.safe ? (
-                            <span className="text-emerald-400">Sicher</span>
-                          ) : (
-                            <span className="text-red-400 font-semibold">{row.status || 'Clipping'}</span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -664,10 +669,10 @@ export default function App() {
                     </div>
                     <div className="flex items-center space-x-2">
                       <span className="text-xs font-mono font-bold text-slate-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                        Reg {controls['Analog Gain']?.value ?? 0}
+                        Reg {31 - (controls['Analog Gain']?.value ?? 0)} (0x{(31 - (controls['Analog Gain']?.value ?? 0)).toString(16).toUpperCase().padStart(2, '0')})
                       </span>
                       <span className="text-xs font-mono font-bold text-cyan-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                        -{(controls['Analog Gain']?.value * 0.5 || 0).toFixed(1)} dB ({Math.round((1 - (controls['Analog Gain']?.value || 0) / 31) * 100)}%)
+                        {((controls['Analog Gain']?.value ?? 0) - 31) * 0.5 === 0 ? '0.0' : (((controls['Analog Gain']?.value ?? 0) - 31) * 0.5).toFixed(1)} dB ({Math.round(((controls['Analog Gain']?.value ?? 0) / 31) * 100)}%)
                       </span>
                     </div>
                   </div>
@@ -675,9 +680,9 @@ export default function App() {
                     Hardware-Gain der Class-D Endstufe (Register 0x54). Begrenzt die max. Ausgangsspannung passend zur Versorgungsspannung &amp; Lautsprecher.
                   </p>
                   <div className="flex justify-between items-center text-xs mb-1 font-mono">
-                    <span className="text-slate-400">Aktive Hardware-Stufe:</span>
+                    <span className="text-slate-400">Aktive ALSA-Stufe:</span>
                     <span className="text-cyan-400 font-bold">
-                      Stufe {controls['Analog Gain']?.value ?? 0} von 31 (0x{(controls['Analog Gain']?.value ?? 0).toString(16).toUpperCase().padStart(2, '0')})
+                      Stufe {controls['Analog Gain']?.value ?? 0} von 31 • Reg {31 - (controls['Analog Gain']?.value ?? 0)}
                     </span>
                   </div>
                   <input
@@ -689,9 +694,9 @@ export default function App() {
                     className="w-full h-2.5 bg-slate-800 rounded-lg appearance-none cursor-pointer mb-2"
                   />
                   <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>0 (0 dB / 29.5V Peak)</span>
-                    <span>16 (-8 dB / ~11.7V Peak)</span>
-                    <span>31 (-15.5 dB / ~5.0V Peak)</span>
+                    <span>0 (-15.5 dB / ~5.0V Peak • Leise)</span>
+                    <span>16 (-7.5 dB / ~12.4V Peak)</span>
+                    <span>31 (0 dB / 29.5V Peak • Laut)</span>
                   </div>
                 </div>
 
