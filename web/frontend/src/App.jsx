@@ -272,6 +272,21 @@ export default function App() {
     });
   }, [controls]);
 
+  // Active EQ preset matching (detects active preset across page reloads)
+  const activePreset = useMemo(() => {
+    if (!controls) return null;
+    for (const [name, values] of Object.entries(PRESETS)) {
+      const match = EQ_FREQUENCIES.every((band, idx) => {
+        const currentVal = controls[band.name]?.value ?? 0;
+        return currentVal === values[idx];
+      });
+      if (match) {
+        return name;
+      }
+    }
+    return null;
+  }, [controls]);
+
   const pathD = useMemo(() => {
     if (curvePoints.length === 0) return '';
     let d = `M ${curvePoints[0].x} ${curvePoints[0].y}`;
@@ -746,20 +761,33 @@ export default function App() {
                 </div>
 
                 {/* Preset Selector */}
-                <div className="flex items-center space-x-1.5 overflow-x-auto">
-                  <span className="text-xs text-slate-400 mr-1 flex items-center">
+                <div className="flex items-center space-x-1.5 overflow-x-auto pb-1">
+                  <span className="text-xs text-slate-400 mr-1 flex items-center shrink-0">
                     <Sparkles className="w-3.5 h-3.5 mr-1 text-cyan-400" />
                     Profile:
                   </span>
-                  {Object.keys(PRESETS).map((preset) => (
-                    <button
-                      key={preset}
-                      onClick={() => applyPreset(preset)}
-                      className="text-[11px] bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white px-2.5 py-1 rounded transition whitespace-nowrap"
-                    >
-                      {preset}
-                    </button>
-                  ))}
+                  {Object.keys(PRESETS).map((preset) => {
+                    const isActive = activePreset === preset;
+                    return (
+                      <button
+                        key={preset}
+                        onClick={() => applyPreset(preset)}
+                        className={`text-[11px] px-2.5 py-1 rounded transition whitespace-nowrap flex items-center space-x-1 border ${
+                          isActive
+                            ? 'bg-cyan-950/80 border-cyan-400 text-cyan-200 font-semibold shadow-[0_0_12px_rgba(6,182,212,0.3)] ring-1 ring-cyan-500/50'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {isActive && <CheckCircle2 className="w-3 h-3 text-cyan-400 shrink-0" />}
+                        <span>{preset}</span>
+                      </button>
+                    );
+                  })}
+                  {!activePreset && (
+                    <span className="text-[10px] text-slate-400 italic px-2 py-0.5 rounded bg-slate-900 border border-slate-800 shrink-0">
+                      Benutzerdefiniert
+                    </span>
+                  )}
                 </div>
               </div>
 
